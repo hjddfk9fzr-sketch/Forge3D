@@ -39,6 +39,7 @@ fn validated_game(game: &Game) -> Result<Game, String> {
             .map_err(|error| format!("{id}: {error}"))?;
         Scripts::compile(scene).map_err(|error| format!("{id}: {error}"))?;
     }
+    game.visual_variables()?;
     Ok(game)
 }
 
@@ -134,6 +135,7 @@ fn write_game(
         )?;
         fs::write(directory.join("src/relay.rs"), include_str!("relay.rs"))?;
         fs::write(directory.join("src/game.rs"), include_str!("game.rs"))?;
+        fs::write(directory.join("src/visual_logic.rs"), include_str!("visual_logic.rs"))?;
         fs::write(
             directory.join("src/settings.rs"),
             include_str!("settings.rs"),

@@ -12,6 +12,12 @@ pub struct Presentation {
     pub widgets: Vec<Widget>,
     pub sounds: BTreeMap<String, Arc<[u8]>>,
     pub hide_movement: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_aspect: Option<f32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sound_groups: BTreeMap<String, f32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sound_routes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,7 +51,32 @@ pub use crate::controls::Key as UiKey;
 
 impl Presentation {
     pub fn is_empty(&self) -> bool {
-        self.widgets.is_empty() && self.sounds.is_empty() && !self.hide_movement
+        self.widgets.is_empty()
+            && self.sounds.is_empty()
+            && !self.hide_movement
+            && self.reference_aspect.is_none()
+            && self.sound_groups.is_empty()
+            && self.sound_routes.is_empty()
+    }
+
+    pub fn viewport(&self, viewport: Rect) -> Rect {
+        let Some(aspect) = self.reference_aspect else {
+            return viewport;
+        };
+        let w = viewport.w.min(viewport.h * aspect);
+        let h = viewport.h.min(viewport.w / aspect);
+        let center = viewport.center();
+        Rect::new(center.x - w * 0.5, center.y - h * 0.5, w, h)
+    }
+
+    pub fn cue_volume(&self, cue: &str, master: f32) -> f32 {
+        master
+            * self
+                .sound_routes
+                .get(cue)
+                .and_then(|id| self.sound_groups.get(id))
+                .copied()
+                .unwrap_or(1.)
     }
 
     pub fn button_action(&self, button: &str) -> Option<crate::controls::Action> {
@@ -64,6 +95,20 @@ impl Presentation {
     pub fn validate(&self) -> Result<(), String> {
         if self.widgets.len() > 64 || self.sounds.len() > 32 {
             return Err("Use at most 64 UI widgets and 32 sounds per scene.".into());
+        }
+        if self
+            .reference_aspect
+            .is_some_and(|value| !(0.5..=3.5).contains(&value))
+            || self.sound_groups.len() > 16
+            || self
+                .sound_groups
+                .iter()
+                .any(|(id, volume)| !valid_id(id) || !(0. ..=1.).contains(volume))
+            || self.sound_routes.iter().any(|(cue, group)| {
+                !self.sounds.contains_key(cue) || !self.sound_groups.contains_key(group)
+            })
+        {
+            return Err("Invalid adaptive layout or sound group routing.".into());
         }
         let mut ids = BTreeSet::new();
         let mut keys = BTreeSet::new();
@@ -177,6 +222,7 @@ impl Overlay {
         viewport: Rect,
         confirm: bool,
     ) -> Option<&str> {
+        let viewport = presentation.viewport(viewport);
         let point = Vec2::from(mouse_position());
         let pressed = is_mouse_button_pressed(MouseButton::Left);
         let taps = if cfg!(target_os = "android") {
@@ -227,7 +273,7 @@ impl Overlay {
                         sound,
                         audio::PlaySoundParams {
                             looped: false,
-                            volume,
+                            volume: presentation.cue_volume(&id, volume),
                         },
                     );
                 }
@@ -240,23 +286,27 @@ impl Overlay {
         presentation: &Presentation,
         viewport: Rect,
         progress: &crate::progress::Progress,
+        variables: &crate::visual_logic::Variables,
     ) {
+        let viewport = presentation.viewport(viewport);
         let point = Vec2::from(mouse_position());
         for (widget, image) in presentation.widgets.iter().zip(&self.images) {
             let rect = bounds(viewport, widget);
             match &widget.kind {
                 WidgetKind::Text { text } => {
-                    if text.contains("{volume}") || text.contains("{checkpoint}") {
-                        let value = text
+                    let mut value = text.clone();
+                    if value.contains("{{") {
+                        value = expand_variables(&value, variables);
+                    }
+                    if value.contains("{volume}") || value.contains("{checkpoint}") {
+                        value = value
                             .replace("{volume}", &(progress.volume * 100.).round().to_string())
                             .replace(
                                 "{checkpoint}",
                                 progress.checkpoint.as_deref().unwrap_or("none"),
                             );
-                        label(rect, &value, false);
-                    } else {
-                        label(rect, text, false);
                     }
+                    label(rect, &value, false);
                 }
                 WidgetKind::Image { .. } => {
                     if let Some(image) = image {
@@ -295,6 +345,28 @@ impl Overlay {
             }
         }
     }
+}
+
+pub fn expand_variables(text: &str, variables: &crate::visual_logic::Variables) -> String {
+    let mut value = String::new();
+    let mut rest = text;
+    while let Some((left, right)) = rest.split_once("{{") {
+        let Some((key, suffix)) = right.split_once("}}") else {
+            break;
+        };
+        value.push_str(left);
+        if let Some(variable) = variables.get(key) {
+            use std::fmt::Write;
+            let _ = write!(value, "{variable}");
+        } else {
+            value.push_str("{{");
+            value.push_str(key);
+            value.push_str("}}");
+        }
+        rest = suffix;
+    }
+    value.push_str(rest);
+    value
 }
 
 fn bounds(viewport: Rect, widget: &Widget) -> Rect {

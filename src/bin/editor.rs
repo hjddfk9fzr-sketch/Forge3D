@@ -8,6 +8,8 @@ mod component_editor;
 mod editor_camera;
 #[path = "support/gameplay3d_editor.rs"]
 mod gameplay3d_editor;
+#[path = "support/logic_editor.rs"]
+mod logic_editor;
 #[path = "support/project_hub.rs"]
 mod project_hub;
 #[path = "support/script_editor.rs"]
@@ -47,6 +49,23 @@ const MUTED: Color32 = Color32::from_rgb(153, 169, 195);
 const UI_SCALES: [u16; 5] = [100, 125, 150, 175, 200];
 const DEFAULT_UI_SCALE: u16 = 125;
 
+fn app_icon() -> macroquad::miniquad::conf::Icon {
+    let image = image::load_from_memory(include_bytes!("../../assets/forge3d-icon.png"))
+        .expect("bundled Forge3D icon")
+        .to_rgba8();
+    fn sized<const N: usize>(source: &image::RgbaImage, px: u32) -> [u8; N] {
+        image::imageops::resize(source, px, px, image::imageops::FilterType::Lanczos3)
+            .into_raw()
+            .try_into()
+            .expect("icon dimensions")
+    }
+    macroquad::miniquad::conf::Icon {
+        small: sized(&image, 16),
+        medium: sized(&image, 32),
+        big: sized(&image, 64),
+    }
+}
+
 fn window() -> Conf {
     Conf {
         window_title: concat!("Forge3D ", env!("CARGO_PKG_VERSION"), " · Scene Editor").into(),
@@ -54,6 +73,7 @@ fn window() -> Conf {
         window_height: 900,
         high_dpi: true,
         sample_count: 4,
+        icon: Some(app_icon()),
         ..Default::default()
     }
 }
@@ -142,6 +162,7 @@ enum Action {
     New2d,
     PlatformerDemo,
     FoundryDemo,
+    VaultDemo,
     Presentation,
     Script,
     ProjectSave,
@@ -178,6 +199,7 @@ impl Action {
             Self::New2d => "New 2D scene",
             Self::PlatformerDemo => "Open Afterlight",
             Self::FoundryDemo => "Open Signal Foundry",
+            Self::VaultDemo => "Open Relay Vault",
             Self::Presentation => "Game UI Editor",
             Self::Script => "Script Editor",
             Self::ProjectSave => "Save project",
@@ -218,6 +240,7 @@ impl Action {
             Self::New2d => "Create an orthographic scene with a tile layer",
             Self::PlatformerDemo => "Open the two-level 2D platformer project",
             Self::FoundryDemo => "Open the 3D navigation and physics project",
+            Self::VaultDemo => "Open the visual logic and persistence project",
             Self::Presentation => "Design the game overlay for this scene",
             Self::Script => "Rhai source",
             Self::ProjectAdd => "Optional path to an existing .forge.json scene",
@@ -541,6 +564,8 @@ struct Editor {
     nav_settings: forge3d::navigation::Bake,
     nav_visible: bool,
     profiler: gameplay3d_editor::Profile,
+    logic_open: bool,
+    logic_designer: logic_editor::Designer,
     status: String,
 }
 
@@ -612,6 +637,8 @@ impl Editor {
             nav_settings: Default::default(),
             nav_visible: false,
             profiler: Default::default(),
+            logic_open: false,
+            logic_designer: Default::default(),
             status: String::new(),
         }
     }
@@ -779,6 +806,10 @@ impl Editor {
                         });
                     });
                     ui.menu_button("Tools", |ui| {
+                        if ui.button("Visual Logic…").clicked() {
+                            self.logic_open = true;
+                            ui.close_menu();
+                        }
                         if ui
                             .add_enabled(!playing, egui::Button::new("Game UI Editor…"))
                             .clicked()
@@ -1069,6 +1100,18 @@ impl Editor {
                 }
             });
         self.show_dialog(ctx);
+        if self.logic_open {
+            egui::Window::new("Visual Logic")
+                .default_width(670.)
+                .open(&mut self.logic_open)
+                .show(ctx, |ui| {
+                    if let Some(play) = &self.preview {
+                        logic_editor::Designer::live(ui, play);
+                    } else {
+                        self.logic_designer.edit(ui, &mut self.scene);
+                    }
+                });
+        }
         let pointer_down = ctx.input(|input| {
             input.pointer.primary_down()
                 || (self.scene.canvas2d.is_some()
@@ -2478,6 +2521,7 @@ impl Editor {
                 &preview.scene().presentation,
                 overlay_rect,
                 preview.progress(),
+                preview.variables(),
             );
         }
         for error in script_errors {
@@ -2495,6 +2539,10 @@ impl Editor {
     fn project_menu(&mut self, ui: &mut egui::Ui) {
         if self.project.is_none() && ui.button("Create from current scene…").clicked() {
             self.prompt(Action::ProjectNew);
+            ui.close_menu();
+        }
+        if ui.button("Open Relay Vault…").clicked() {
+            self.prompt(Action::VaultDemo);
             ui.close_menu();
         }
         if ui.button("Open Signal Foundry…").clicked() {
@@ -2763,6 +2811,8 @@ impl Editor {
             .as_ref()
             .map_or_else(Default::default, |mesh| mesh.bake);
         self.profiler = Default::default();
+        self.logic_designer = Default::default();
+        self.logic_open = false;
         self.hub_visible = false;
         self.has_workspace = true;
         self.canvas_tools = Default::default();
@@ -2825,6 +2875,7 @@ impl Editor {
             | Action::Application
             | Action::ProjectDemo
             | Action::New2d
+            | Action::VaultDemo
             | Action::FoundryDemo
             | Action::PlatformerDemo
             | Action::CloudRelay
@@ -2914,7 +2965,7 @@ impl Editor {
                         | Action::RenderingDemo
                         | Action::Application
                         | Action::ProjectDemo
-                        | Action::New2d | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                        | Action::New2d | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                         | Action::Presentation
                         | Action::ColorShader
                         | Action::Dependencies
@@ -3069,7 +3120,7 @@ impl Editor {
                             | Action::RenderingDemo
                             | Action::Open
                             | Action::ProjectDemo
-                            | Action::New2d | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                            | Action::New2d | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                     );
                 if discarding {
                     ui.colored_label(Color32::YELLOW, "This will discard unsaved changes.");
@@ -3113,6 +3164,7 @@ impl Editor {
                 | Action::Application
                 | Action::ProjectDemo
                 | Action::New2d
+                | Action::VaultDemo
                 | Action::FoundryDemo
                 | Action::PlatformerDemo
                 | Action::CloudRelay
@@ -3272,6 +3324,11 @@ impl Editor {
                     self.replace_scene(scene, None);
                     Ok("New 2D scene".into())
                 }
+            }
+            Action::VaultDemo => {
+                self.open_project(Project::relay_vault()?, None)?;
+                self.logic_open = true;
+                Ok("Relay Vault opened".into())
             }
             Action::FoundryDemo => {
                 self.open_project(Project::signal_foundry()?, None)?;

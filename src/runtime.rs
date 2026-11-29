@@ -42,6 +42,8 @@ pub struct Scene {
     pub lighting: Lighting,
     #[serde(default, skip_serializing_if = "Presentation::is_empty")]
     pub presentation: Presentation,
+    #[serde(default, skip_serializing_if = "crate::visual_logic::Graph::is_empty")]
+    pub logic: crate::visual_logic::Graph,
 }
 
 impl PartialEq for Scene {
@@ -60,6 +62,7 @@ impl PartialEq for Scene {
             && self.camera_controller == other.camera_controller
             && self.lighting == other.lighting
             && self.presentation == other.presentation
+            && self.logic == other.logic
     }
 }
 
@@ -374,6 +377,7 @@ impl Scene {
             camera_controller: None,
             lighting: Lighting::default(),
             presentation: Presentation::default(),
+            logic: Default::default(),
         }
     }
 
@@ -969,6 +973,7 @@ fn on_event(object, event) {
         }
         self.validate_objects()?;
         self.presentation.validate()?;
+        self.logic.validate(self)?;
         for model in &self.models {
             if model.rig.as_ref().is_some_and(|rig| !rig.validate()) {
                 return Err(format!("Invalid animation rig for {}.", model.name));
@@ -1888,6 +1893,14 @@ impl Playback {
         Ok(())
     }
 
+    pub(crate) fn animation_events(&self) -> &[animation::Event] {
+        &self.animation_events
+    }
+
+    pub(crate) fn events(&self) -> &[Event] {
+        &self.events
+    }
+
     pub fn take_animation_events(&mut self) -> Vec<animation::Event> {
         std::mem::take(&mut self.animation_events)
     }
@@ -2091,6 +2104,7 @@ pub async fn run_measured_with_systems(
             &playback.scene().presentation,
             viewport,
             playback.progress(),
+            playback.variables(),
         );
         let submit = frame_started.map(|at| at.elapsed());
         let render = drawing.map(|at| at.elapsed());

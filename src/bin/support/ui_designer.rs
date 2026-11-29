@@ -8,6 +8,7 @@ pub struct UiDesigner {
     image_path: String,
     sound_id: String,
     sound_path: String,
+    new_group: String,
     error: Option<String>,
     previews: BTreeMap<usize, (Arc<[u8]>, egui::TextureHandle)>,
 }
@@ -20,6 +21,7 @@ impl UiDesigner {
             image_path: String::new(),
             sound_id: String::new(),
             sound_path: String::new(),
+            new_group: String::new(),
             error: None,
             previews: BTreeMap::new(),
         }
@@ -82,6 +84,19 @@ impl UiDesigner {
         });
         ui.separator();
 
+        ui.horizontal(|ui| {
+            let mut fixed_aspect = self.draft.reference_aspect.is_some();
+            if ui
+                .checkbox(&mut fixed_aspect, "Fit HUD to reference aspect")
+                .changed()
+            {
+                self.draft.reference_aspect = fixed_aspect.then_some(16. / 9.);
+            }
+            if let Some(value) = &mut self.draft.reference_aspect {
+                ui.add(egui::DragValue::new(value).range(0.5..=3.5).speed(0.02));
+            }
+        });
+        let aspect = self.draft.reference_aspect.unwrap_or(aspect);
         ui.columns(2, |columns| {
             let width = columns[0].available_width();
             let height = (width / aspect.max(0.3)).clamp(145., 340.);
@@ -109,6 +124,7 @@ impl UiDesigner {
                 });
             if let Some(id) = remove {
                 self.draft.sounds.remove(&id);
+                self.draft.sound_routes.remove(&id);
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add(
@@ -137,6 +153,56 @@ impl UiDesigner {
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
+        ui.collapsing("Sound groups", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.new_group).hint_text("group-id"));
+                let id = self.new_group.trim();
+                if ui
+                    .add_enabled(
+                        valid_id(id)
+                            && self.draft.sound_groups.len() < 16
+                            && !self.draft.sound_groups.contains_key(id),
+                        egui::Button::new("Add group"),
+                    )
+                    .clicked()
+                {
+                    self.draft.sound_groups.insert(id.into(), 1.);
+                    self.new_group.clear();
+                }
+            });
+            let mut remove = None;
+            for (id, level) in &mut self.draft.sound_groups {
+                ui.push_id(id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(id);
+                        ui.add(egui::Slider::new(level, 0. ..=1.));
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(id.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(id) = remove {
+                self.draft.sound_groups.remove(&id);
+                self.draft.sound_routes.retain(|_, group| *group != id);
+            }
+            for cue in self.draft.sounds.keys() {
+                let mut group = self.draft.sound_routes.get(cue).cloned();
+                egui::ComboBox::from_label(cue)
+                    .selected_text(group.as_deref().unwrap_or("Master"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut group, None, "Master");
+                        for id in self.draft.sound_groups.keys() {
+                            ui.selectable_value(&mut group, Some(id.clone()), id);
+                        }
+                    });
+                if let Some(group) = group {
+                    self.draft.sound_routes.insert(cue.clone(), group);
+                } else {
+                    self.draft.sound_routes.remove(cue);
+                }
+            }
+        });
     }
 
     fn add(&mut self, kind: WidgetKind) {
@@ -408,4 +474,12 @@ fn read_media(path: &str, limit: u64) -> Result<Arc<[u8]>, String> {
         return Err("Media file is too large.".into());
     }
     Ok(bytes.into())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }

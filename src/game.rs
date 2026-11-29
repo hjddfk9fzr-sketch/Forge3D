@@ -77,6 +77,37 @@ impl Game {
         }
     }
 
+    pub(crate) fn visual_variables(&self) -> Result<crate::visual_logic::Variables, String> {
+        let mut variables = BTreeMap::new();
+        for (id, scene) in &self.scenes {
+            scene
+                .logic
+                .validate(scene)
+                .map_err(|error| format!("{id}: {error}"))?;
+            for (key, value) in &scene.logic.variables {
+                if variables.get(key).is_some_and(|other| other != value) {
+                    return Err(format!(
+                        "Visual variable '{key}' has different defaults across scenes."
+                    ));
+                }
+                variables.insert(key.clone(), value.clone());
+            }
+            for action in scene.logic.rules.iter().flat_map(|rule| &rule.actions) {
+                if let crate::visual_logic::Action::Scene { id: target } = action {
+                    if !self.scenes.contains_key(target) {
+                        return Err(format!(
+                            "{id}: visual logic references missing scene '{target}'."
+                        ));
+                    }
+                }
+            }
+        }
+        if variables.len() > 128 {
+            return Err("A game supports at most 128 visual variables.".into());
+        }
+        Ok(variables)
+    }
+
     pub fn start_scene(&self) -> Result<&Scene, String> {
         self.scenes
             .get(&self.start)
@@ -108,6 +139,7 @@ impl Game {
 
 pub struct GamePlayback {
     profile: crate::performance::Timing,
+    logic: crate::visual_logic::Session,
     game: Game,
     current: String,
     play: Playback,
@@ -134,9 +166,34 @@ impl GamePlayback {
         systems: crate::gameplay::Systems,
     ) -> Result<Self, String> {
         game.validate_components()?;
+        let mut variables = game.visual_variables()?;
+        for (key, value) in &progress.variables {
+            if let Some(current) = variables
+                .get_mut(key)
+                .filter(|current| current.same_type(value) && value.valid())
+            {
+                *current = value.clone();
+            }
+        }
+        for action in game
+            .scenes
+            .values()
+            .flat_map(|scene| &scene.logic.rules)
+            .flat_map(|rule| &rule.actions)
+        {
+            if let crate::visual_logic::Action::Rust { name, .. } = action {
+                if !systems.has_action(name) {
+                    return Err(format!("Unregistered visual action '{name}'."));
+                }
+            }
+        }
         let play = Playback::new(game.start_scene()?.clone())?;
         Ok(Self {
             profile: Default::default(),
+            logic: crate::visual_logic::Session {
+                variables,
+                ..Default::default()
+            },
             current: game.start.clone(),
             game,
             play,
@@ -172,7 +229,27 @@ impl GamePlayback {
     }
 
     pub fn ui_action(&mut self, button: &str) -> Result<(), String> {
-        self.play.ui_action(button)
+        if !self.logic.paused {
+            self.play.ui_action(button)?;
+        } else if !self.scene().presentation.has_button(button) {
+            return Err(format!("Unknown UI button '{button}'."));
+        }
+        if !self.scene().logic.rules.is_empty() && self.logic.buttons.len() < 64 {
+            self.logic.buttons.push(button.into());
+        }
+        Ok(())
+    }
+
+    pub fn variables(&self) -> &crate::visual_logic::Variables {
+        &self.logic.variables
+    }
+
+    pub fn logic_trace(&self) -> &[String] {
+        &self.logic.trace
+    }
+
+    pub fn logic_paused(&self) -> bool {
+        self.logic.paused
     }
 
     pub fn progress(&self) -> &Progress {
@@ -199,24 +276,71 @@ impl GamePlayback {
 
     pub fn tick_input(&mut self, movement: Vec2, controls: &InputControls, dt: f32) -> bool {
         self.profile = Default::default();
-        if !self.play.has_scene_request() {
+        let dt = if dt.is_finite() {
+            dt.clamp(0., 0.1)
+        } else {
+            0.
+        };
+        let simulate = !self.logic.paused && !self.play.has_scene_request();
+        let first_collision = self.play.events().len();
+        if simulate {
             self.play.tick_input(movement, controls, dt);
             self.profile = self.play.profile;
-            let author = std::time::Instant::now();
-            if let Err(error) = self.systems.tick(
-                &mut self.play,
-                &self.game.prefabs,
-                &mut self.messages,
-                if dt.is_finite() {
-                    dt.clamp(0., 0.1)
-                } else {
-                    0.
-                },
-            ) {
+        }
+        let author = std::time::Instant::now();
+        if !self.scene().logic.rules.is_empty() {
+            let mut logic = self.logic.clone();
+            let result = logic
+                .evaluate(
+                    self.play.scene(),
+                    crate::visual_logic::Frame {
+                        input: controls,
+                        collisions: &self.play.events()[first_collision..],
+                        animation: if simulate {
+                            self.play.animation_events()
+                        } else {
+                            &[]
+                        },
+                        dt: if simulate { dt } else { 0. },
+                    },
+                    &self.systems,
+                )
+                .and_then(|output| {
+                    crate::gameplay::Systems::apply(
+                        &mut self.play,
+                        &self.game.prefabs,
+                        &mut self.messages,
+                        output.commands,
+                    )?;
+                    self.play.extend_effects(output.effects);
+                    Ok(output.save)
+                });
+            match result {
+                Ok(save) => {
+                    self.logic = logic;
+                    if save {
+                        self.progress.variables.clone_from(&self.logic.variables);
+                        self.progress.checkpoint = Some(self.current.clone());
+                        self.progress_changed = true;
+                    }
+                }
+                Err(error) => {
+                    self.logic.buttons.clear();
+                    self.logic.started = true;
+                    self.logic.elapsed = logic.elapsed;
+                    self.errors.push(error);
+                }
+            }
+        }
+        if simulate {
+            if let Err(error) =
+                self.systems
+                    .tick(&mut self.play, &self.game.prefabs, &mut self.messages, dt)
+            {
                 self.errors.push(error);
             }
-            self.profile.logic += author.elapsed();
         }
+        self.profile.logic += author.elapsed();
         self.sounds.clear();
         let mut next = None;
         for effect in self.play.take_effects() {
@@ -282,6 +406,7 @@ impl GamePlayback {
                 self.errors.extend(self.play.take_script_errors());
                 self.messages.clear();
                 self.play = play;
+                self.logic.reset_scene();
                 self.current = next;
                 true
             }

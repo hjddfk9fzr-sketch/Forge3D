@@ -568,7 +568,7 @@ fn artifacts(
             let slug = app.identifier.rsplit('.').next().unwrap_or("forge-game");
             if os == "macos" {
                 let path = dist.join(format!("{slug}.app.zip"));
-                write_macos_bundle(&path, &output, app, title, slug)?;
+                write_macos_bundle(&path, &output, app, title, slug, None)?;
                 Ok(vec![path])
             } else {
                 let path = dist.join(format!("{slug}{suffix}"));
@@ -599,7 +599,14 @@ pub fn package_editor(executable: &Path, destination: &Path, target: Target) -> 
             version: crate::compatibility::ENGINE_VERSION.into(),
             ..Application::default()
         };
-        write_macos_bundle(temporary.path(), executable, &app, "Forge3D", "Forge3D")?;
+        write_macos_bundle(
+            temporary.path(),
+            executable,
+            &app,
+            "Forge3D",
+            "Forge3D",
+            Some(include_bytes!("../assets/forge3d.icns")),
+        )?;
     } else {
         fs::copy(executable, temporary.path()).map_err(|error| error.to_string())?;
     }
@@ -615,6 +622,7 @@ fn write_macos_bundle(
     app: &Application,
     title: &str,
     slug: &str,
+    icon: Option<&[u8]>,
 ) -> Result<(), String> {
     use zip::write::SimpleFileOptions;
     let run = || -> Result<(), Box<dyn std::error::Error>> {
@@ -642,10 +650,27 @@ fn write_macos_bundle(
 <key>CFBundleShortVersionString</key><string>{}.{}.{}</string>
 <key>CFBundleVersion</key><string>{}</string>
 <key>NSHighResolutionCapable</key><true/>
+{}
 </dict></plist>
 "#,
-            app.identifier, version.major, version.minor, version.patch, app.version_code
+            app.identifier,
+            version.major,
+            version.minor,
+            version.patch,
+            app.version_code,
+            if icon.is_some() {
+                "<key>CFBundleIconFile</key><string>Forge3D.icns</string>"
+            } else {
+                ""
+            }
         )?;
+        if let Some(icon) = icon {
+            archive.start_file(
+                format!("{base}/Resources/Forge3D.icns"),
+                SimpleFileOptions::default().unix_permissions(0o644),
+            )?;
+            archive.write_all(icon)?;
+        }
         archive.start_file(
             format!("{base}/MacOS/{slug}"),
             SimpleFileOptions::default().unix_permissions(0o755),
@@ -723,7 +748,7 @@ mod tests {
             version_code: 42,
             ..Application::default()
         };
-        write_macos_bundle(&archive, &binary, &app, "Light & <Motion>", "motion").unwrap();
+        write_macos_bundle(&archive, &binary, &app, "Light & <Motion>", "motion", None).unwrap();
         let mut contents = zip::ZipArchive::new(File::open(archive).unwrap()).unwrap();
         let mut plist = String::new();
         contents

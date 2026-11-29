@@ -69,6 +69,14 @@ pub enum Command {
         position: [f32; 3],
     },
     Despawn(u64),
+    SetVisible {
+        id: u64,
+        visible: bool,
+    },
+    SetPosition {
+        id: u64,
+        position: [f32; 3],
+    },
     Set {
         id: u64,
         component: String,
@@ -99,16 +107,54 @@ pub struct Context<'a> {
 
 pub type System = fn(Context<'_>, &mut Vec<Command>) -> Result<(), String>;
 
+pub type ActionHandler =
+    fn(&Scene, &Object, &crate::visual_logic::Value, &mut Vec<Command>) -> Result<(), String>;
+
 #[derive(Default)]
-pub struct Systems(BTreeMap<String, System>);
+pub struct Systems {
+    components: BTreeMap<String, System>,
+    actions: BTreeMap<String, ActionHandler>,
+}
 
 impl Systems {
     pub fn register(&mut self, component: &str, system: System) -> Result<(), String> {
-        if component.is_empty() || self.0.contains_key(component) {
+        if component.is_empty() || self.components.contains_key(component) {
             return Err(format!("Empty or duplicate component name '{component}'."));
         }
-        self.0.insert(component.into(), system);
+        self.components.insert(component.into(), system);
         Ok(())
+    }
+
+    pub fn register_action(&mut self, name: &str, handler: ActionHandler) -> Result<(), String> {
+        if name.is_empty() || self.actions.contains_key(name) {
+            return Err(format!("Empty or duplicate visual action '{name}'."));
+        }
+        self.actions.insert(name.into(), handler);
+        Ok(())
+    }
+
+    pub(crate) fn has_action(&self, name: &str) -> bool {
+        self.actions.contains_key(name)
+    }
+
+    pub(crate) fn run_action(
+        &self,
+        name: &str,
+        scene: &Scene,
+        id: u64,
+        value: &crate::visual_logic::Value,
+        commands: &mut Vec<Command>,
+    ) -> Result<(), String> {
+        let handler = self
+            .actions
+            .get(name)
+            .ok_or_else(|| format!("Unregistered visual action '{name}'."))?;
+        handler(
+            scene,
+            &scene.objects[scene.object_index(id)?],
+            value,
+            commands,
+        )
     }
 
     pub(crate) fn tick(
@@ -123,7 +169,7 @@ impl Systems {
         let mut commands = Vec::new();
         for object in &play.scene().objects {
             for (key, data) in &object.components {
-                if let Some(system) = self.0.get(key) {
+                if let Some(system) = self.components.get(key) {
                     system(
                         Context {
                             scene: play.scene(),
@@ -139,6 +185,15 @@ impl Systems {
                 }
             }
         }
+        Self::apply(play, prefabs, messages, commands)
+    }
+
+    pub(crate) fn apply(
+        play: &mut crate::runtime::Playback,
+        prefabs: &BTreeMap<String, Scene>,
+        messages: &mut Vec<Message>,
+        commands: Vec<Command>,
+    ) -> Result<(), String> {
         if commands.is_empty() {
             return Ok(());
         }
@@ -153,6 +208,16 @@ impl Systems {
                         .get(&prefab)
                         .ok_or_else(|| format!("Unknown runtime prefab '{prefab}'."))?;
                     let id = instantiate(template, &mut next, None, &prefab)?;
+                    let index = next.object_index(id)?;
+                    next.objects[index].position = position;
+                    changed = true;
+                }
+                Command::SetVisible { id, visible } => {
+                    let index = next.object_index(id)?;
+                    next.objects[index].visible = visible;
+                    changed = true;
+                }
+                Command::SetPosition { id, position } => {
                     let index = next.object_index(id)?;
                     next.objects[index].position = position;
                     changed = true;
@@ -204,7 +269,7 @@ impl Systems {
         }
         play.extend_effects(sounds);
         outgoing.retain(|m| play.scene().object_index(m.to).is_ok());
-        *messages = outgoing;
+        messages.extend(outgoing);
         Ok(())
     }
 }

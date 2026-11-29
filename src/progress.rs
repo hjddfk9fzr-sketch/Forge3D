@@ -4,13 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const PROGRESS_SCHEMA_VERSION: u32 = 1;
+pub const PROGRESS_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     version: u32,
     pub checkpoint: Option<String>,
     pub volume: f32,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub variables: crate::visual_logic::Variables,
 }
 
 impl Default for Progress {
@@ -19,6 +21,7 @@ impl Default for Progress {
             version: PROGRESS_SCHEMA_VERSION,
             checkpoint: None,
             volume: 0.7,
+            variables: Default::default(),
         }
     }
 }
@@ -30,7 +33,11 @@ impl Progress {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error.to_string()),
         };
-        let progress: Self = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let mut progress: Self =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        if progress.version == 1 {
+            progress.version = PROGRESS_SCHEMA_VERSION;
+        }
         progress.validate()?;
         Ok(progress)
     }
@@ -54,6 +61,11 @@ impl Progress {
     fn validate(&self) -> Result<(), String> {
         if self.version != PROGRESS_SCHEMA_VERSION
             || !(0.0..=1.0).contains(&self.volume)
+            || self.variables.len() > 128
+            || self
+                .variables
+                .iter()
+                .any(|(id, value)| !crate::game::valid_id(id) || !value.valid())
             || self
                 .checkpoint
                 .as_deref()

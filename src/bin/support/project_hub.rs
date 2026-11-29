@@ -366,6 +366,11 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
             Action::PlatformerDemo,
         ),
         (
+            "Relay Vault",
+            "Build a door, inventory, HUD and save game with visual rules.",
+            Action::VaultDemo,
+        ),
+        (
             "Signal Foundry",
             "3D course with mesh collisions, a navigation agent and animation states.",
             Action::FoundryDemo,

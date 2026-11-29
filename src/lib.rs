@@ -26,3 +26,5 @@ pub mod component;
 
 pub mod animation_graph;
 pub mod navigation;
+
+pub mod visual_logic;

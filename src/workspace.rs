@@ -1,6 +1,7 @@
 mod afterlight;
 mod cloud_relay;
 mod linked;
+mod relay_vault;
 mod signal_foundry;
 use crate::gameplay::slot;
 use crate::{
@@ -84,7 +85,7 @@ impl Project {
         first.application.title = "Forge3D · Two Workshops".into();
         first.application.identifier = "com.forge3d.betademo".into();
         first.application.version = env!("CARGO_PKG_VERSION").into();
-        first.application.version_code = 180;
+        first.application.version_code = 190;
         first.objects[0].script = Some(
             r#"fn update(object, dt, input) {
                 if input.x > 0.5 { object.next_scene = "workshop"; }
@@ -283,6 +284,7 @@ fn on_ui(object, event) {
                 button([0.57, 0.75, 0.18, 0.09], "loud", "Volume +", UiKey::Equal),
                 text([0.18, 0.88, 0.64, 0.07], "Checkpoint: {checkpoint}"),
             ],
+            ..Presentation::default()
         };
 
         let mut complete = Scene::empty();

@@ -67,7 +67,7 @@ impl Project {
         scene.application.title = scene.title.clone();
         scene.application.identifier = "org.forge3d.signalfoundry".into();
         scene.application.version = env!("CARGO_PKG_VERSION").into();
-        scene.application.version_code = 180;
+        scene.application.version_code = 190;
         scene.camera = View {
             target: [0., 0., 0.],
             yaw: 0.,
