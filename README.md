@@ -20,14 +20,14 @@ Forge3D — игровой движок и редактор 2D- и 3D-сцен �
 
 У игры может быть собственный Cargo-пакет. Сохраните проект, выберите **Project → Initialize Rust game…** и откройте **Inspector → Gameplay components → Add Component → project.spin**. Пакет `game-code` объявляет поля компонента и его систему. Редактор читает схему из собранной игры, а **Play** запускает её в отдельном окне. Экспорт включает тот же пакет. [Скачать пример Rust-Starter](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.6.0/Rust-Starter.zip) · [Руководство по Rust-проектам](docs/gameplay.md#rust-проект-игры)
 
-## Скачать Forge3D 1.8.0
+## Скачать Forge3D 1.9.0
 
-| Платформа | Редактор Forge3D | Игра Signal Foundry |
+| Платформа | Редактор Forge3D | Игра Relay Vault |
 | --- | --- | --- |
-| Windows x64 | [Forge3D.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Forge3D-1.8.0-Windows-x64.zip) | [Signal Foundry.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Signal-Foundry-1.8.0-Windows-x64.zip) |
-| macOS · Apple Silicon | [Forge3D.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Forge3D-1.8.0-macOS-arm64.zip) | [Signal Foundry.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Signal-Foundry-1.8.0-macOS-arm64.zip) |
+| Windows x64 | [Forge3D.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Forge3D-1.9.0-Windows-x64.zip) | [Relay Vault.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault-1.9.0-Windows-x64.zip) |
+| macOS · Apple Silicon | [Forge3D.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Forge3D-1.9.0-macOS-arm64.zip) | [Relay Vault.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault-1.9.0-macOS-arm64.zip) |
 
-Распакуйте ZIP и откройте EXE или приложение. Mac-сборки имеют ad-hoc подпись без нотарификации Apple. Для запуска Rust не нужен. [Редактируемый проект Signal Foundry](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Signal-Foundry.forge-project.json) · [Описание релиза](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v1.8.0)
+Распакуйте ZIP и откройте EXE или приложение. Mac-сборки имеют ad-hoc подпись без нотарификации Apple. Для запуска Rust не нужен. [Редактируемый проект Relay Vault](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault.forge-project.json) · [Описание релиза](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v1.9.0)
 
 ## Первый проект · измените маршрут Cloud Relay
 
