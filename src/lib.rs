@@ -23,3 +23,6 @@ pub mod workshop;
 pub mod workspace;
 
 pub mod component;
+
+pub mod animation_graph;
+pub mod navigation;

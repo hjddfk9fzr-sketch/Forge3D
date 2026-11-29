@@ -6,6 +6,8 @@ mod canvas_editor;
 mod component_editor;
 #[path = "support/editor_camera.rs"]
 mod editor_camera;
+#[path = "support/gameplay3d_editor.rs"]
+mod gameplay3d_editor;
 #[path = "support/project_hub.rs"]
 mod project_hub;
 #[path = "support/script_editor.rs"]
@@ -139,6 +141,7 @@ enum Action {
     CloudRelay,
     New2d,
     PlatformerDemo,
+    FoundryDemo,
     Presentation,
     Script,
     ProjectSave,
@@ -174,6 +177,7 @@ impl Action {
             Self::CloudRelay => "Open Cloud Relay",
             Self::New2d => "New 2D scene",
             Self::PlatformerDemo => "Open Afterlight",
+            Self::FoundryDemo => "Open Signal Foundry",
             Self::Presentation => "Game UI Editor",
             Self::Script => "Script Editor",
             Self::ProjectSave => "Save project",
@@ -213,6 +217,7 @@ impl Action {
             Self::CloudRelay => "Open the floating-island relay game",
             Self::New2d => "Create an orthographic scene with a tile layer",
             Self::PlatformerDemo => "Open the two-level 2D platformer project",
+            Self::FoundryDemo => "Open the 3D navigation and physics project",
             Self::Presentation => "Design the game overlay for this scene",
             Self::Script => "Rhai source",
             Self::ProjectAdd => "Optional path to an existing .forge.json scene",
@@ -351,6 +356,7 @@ enum DockTab {
     Project,
     Assets,
     Console,
+    Profiler,
 }
 
 #[derive(Copy, Clone)]
@@ -532,6 +538,9 @@ struct Editor {
     show_colliders: bool,
     game_keyboard: bool,
     grid: bool,
+    nav_settings: forge3d::navigation::Bake,
+    nav_visible: bool,
+    profiler: gameplay3d_editor::Profile,
     status: String,
 }
 
@@ -600,6 +609,9 @@ impl Editor {
             show_colliders: true,
             game_keyboard: false,
             grid: true,
+            nav_settings: Default::default(),
+            nav_visible: false,
+            profiler: Default::default(),
             status: String::new(),
         }
     }
@@ -963,12 +975,14 @@ impl Editor {
                         ui.selectable_value(&mut self.dock, DockTab::Project, "Project");
                         ui.selectable_value(&mut self.dock, DockTab::Assets, "Assets");
                         ui.selectable_value(&mut self.dock, DockTab::Console, "Console");
+                        ui.selectable_value(&mut self.dock, DockTab::Profiler, "Profiler");
                     });
                     ui.separator();
                     match self.dock {
                         DockTab::Project => self.project_browser(ui, playing),
                         DockTab::Assets => self.assets(ui, playing),
                         DockTab::Console => self.console_panel(ui),
+                        DockTab::Profiler => self.profiler.show(ui, self.rust_preview.is_some()),
                     }
                 });
         }
@@ -1760,6 +1774,13 @@ impl Editor {
                         self.dirty = true;
                     }
                     ui.separator();
+                    gameplay3d_editor::nav_mesh(
+                        ui,
+                        &mut self.scene,
+                        &mut self.nav_settings,
+                        &mut self.nav_visible,
+                        &mut self.status,
+                    );
                     egui::CollapsingHeader::new("Lighting")
                         .default_open(true)
                         .show(ui, |ui| {
@@ -1930,7 +1951,9 @@ impl Editor {
                 rendering_inspector(ui, object, model);
                 self.dirty |=
                     component_editor::show(ui, object, self.project.as_ref(), &self.schemas);
-                physics_inspector(ui, object);
+                physics_inspector(ui, object, model.is_some_and(|model| model.rig.is_none()));
+                gameplay3d_editor::agent(ui, object);
+                gameplay3d_editor::animation_graph(ui, object, model);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Duplicate").clicked() {
@@ -2364,6 +2387,8 @@ impl Editor {
             None
         };
         let show_colliders = self.preview.is_none() && self.show_colliders;
+        let show_nav = self.preview.is_none() && self.nav_visible;
+        let mut timing = forge3d::performance::Timing::default();
         let (scene, view, grid) = if let (Some(preview), Some(overlay)) =
             (self.preview.as_mut(), self.overlay.as_mut())
         {
@@ -2385,6 +2410,7 @@ impl Editor {
                     get_frame_time()
                 };
                 let switched = preview.tick_input(Vec2::ZERO, &input, dt);
+                timing = preview.profile();
                 let sounds = preview.take_sounds();
                 overlay
                     .play(
@@ -2417,9 +2443,18 @@ impl Editor {
             (self.viewport.width() * px).round() as i32,
             (self.viewport.height() * px).round() as i32,
         ));
+        let render = std::time::Instant::now();
         self.prepared.draw(scene, &camera, grid, selected);
+        if self.dock == DockTab::Profiler {
+            self.profiler.sample(timing, render.elapsed());
+        }
         if show_colliders && scene.canvas2d.is_none() {
             physics::draw_gizmos(scene, &camera);
+        }
+        if show_nav {
+            if let Some(mesh) = &scene.navigation {
+                mesh.draw(&camera);
+            }
         }
         for event in events {
             let name = |id| {
@@ -2460,6 +2495,10 @@ impl Editor {
     fn project_menu(&mut self, ui: &mut egui::Ui) {
         if self.project.is_none() && ui.button("Create from current scene…").clicked() {
             self.prompt(Action::ProjectNew);
+            ui.close_menu();
+        }
+        if ui.button("Open Signal Foundry…").clicked() {
+            self.prompt(Action::FoundryDemo);
             ui.close_menu();
         }
         if ui.button("Open Afterlight (2D)…").clicked() {
@@ -2719,6 +2758,11 @@ impl Editor {
     }
 
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) {
+        self.nav_settings = scene
+            .navigation
+            .as_ref()
+            .map_or_else(Default::default, |mesh| mesh.bake);
+        self.profiler = Default::default();
         self.hub_visible = false;
         self.has_workspace = true;
         self.canvas_tools = Default::default();
@@ -2781,6 +2825,7 @@ impl Editor {
             | Action::Application
             | Action::ProjectDemo
             | Action::New2d
+            | Action::FoundryDemo
             | Action::PlatformerDemo
             | Action::CloudRelay
             | Action::CampaignDemo
@@ -2869,7 +2914,7 @@ impl Editor {
                         | Action::RenderingDemo
                         | Action::Application
                         | Action::ProjectDemo
-                        | Action::New2d | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                        | Action::New2d | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                         | Action::Presentation
                         | Action::ColorShader
                         | Action::Dependencies
@@ -3024,7 +3069,7 @@ impl Editor {
                             | Action::RenderingDemo
                             | Action::Open
                             | Action::ProjectDemo
-                            | Action::New2d | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                            | Action::New2d | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                     );
                 if discarding {
                     ui.colored_label(Color32::YELLOW, "This will discard unsaved changes.");
@@ -3068,6 +3113,7 @@ impl Editor {
                 | Action::Application
                 | Action::ProjectDemo
                 | Action::New2d
+                | Action::FoundryDemo
                 | Action::PlatformerDemo
                 | Action::CloudRelay
                 | Action::CampaignDemo
@@ -3226,6 +3272,10 @@ impl Editor {
                     self.replace_scene(scene, None);
                     Ok("New 2D scene".into())
                 }
+            }
+            Action::FoundryDemo => {
+                self.open_project(Project::signal_foundry()?, None)?;
+                Ok("Signal Foundry opened".into())
             }
             Action::PlatformerDemo => {
                 self.open_project(Project::platformer()?, None)?;
@@ -3608,7 +3658,7 @@ fn rendering_inspector(
         });
 }
 
-fn physics_inspector(ui: &mut egui::Ui, object: &mut Object) {
+fn physics_inspector(ui: &mut egui::Ui, object: &mut Object, static_model: bool) {
     use physics::{Body, BodyKind, ColliderKind};
     egui::CollapsingHeader::new("Physics")
         .default_open(object.body.is_some())
@@ -3659,6 +3709,10 @@ fn physics_inspector(ui: &mut egui::Ui, object: &mut Object) {
                     });
                     ui.selectable_value(&mut body.kind, BodyKind::Kinematic, "Kinematic");
                 });
+            if body.kind != BodyKind::Static && body.collider == ColliderKind::Mesh {
+                body.collider = ColliderKind::Box;
+            }
+            gameplay3d_editor::groups(ui, body);
             if body.kind == BodyKind::Character {
                 number(ui, "Capsule diameter", &mut body.size[0], 0.001..=10_000.);
                 number(ui, "Capsule height", &mut body.size[1], 0.001..=10_000.);
@@ -3678,9 +3732,21 @@ fn physics_inspector(ui: &mut egui::Ui, object: &mut Object) {
                     ui.selectable_value(&mut body.collider, ColliderKind::Box, "Box");
                     ui.selectable_value(&mut body.collider, ColliderKind::Sphere, "Sphere");
                     ui.selectable_value(&mut body.collider, ColliderKind::Capsule, "Capsule");
+                    ui.selectable_value(&mut body.collider, ColliderKind::Compound, "Compound");
+                    if static_model && body.kind == BodyKind::Static {
+                        ui.selectable_value(
+                            &mut body.collider,
+                            ColliderKind::Mesh,
+                            "Triangle mesh",
+                        );
+                    }
                 });
             ui.checkbox(&mut body.sensor, "Trigger (sensor)");
-            if body.collider == ColliderKind::Sphere {
+            if body.collider == ColliderKind::Compound {
+                gameplay3d_editor::compound(ui, body);
+            } else if body.collider == ColliderKind::Mesh {
+                ui.label("Uses the base model geometry.");
+            } else if body.collider == ColliderKind::Sphere {
                 number(ui, "Diameter", &mut body.size[0], 0.001..=10_000.);
             } else {
                 ui.label("Collider dimensions");

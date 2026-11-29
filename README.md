@@ -2,7 +2,11 @@
 
 Forge3D — игровой движок и редактор 2D- и 3D-сцен на Rust. В настольном редакторе можно собрать сцену, настроить физику и игровую логику, проверить игру в Play и экспортировать её в самостоятельный Cargo-проект с исходниками рантайма.
 
-## Что нового в 1.7.0
+## Что нового в 1.8.0
+
+В **Templates → Signal Foundry** робот обходит печь, поднимается по пандусу и включает датчик на площадке. Управляйте голубым оператором через WASD или стрелки, чтобы добраться до второй площадки. Откройте **Profiler** в нижней панели, чтобы сравнить время физики, игровой логики и отправки команд отрисовки на CPU. [Руководство по 3D-инструментам](docs/editor.md#3d-физика-навигация-и-анимация)
+
+## 2D и Project Hub с 1.7.0
 
 На стартовом экране выберите **Templates → Afterlight**, затем нажмите **Play** и **Enter**. Стрелки или A/D управляют курьером, пробел запускает прыжок. В проекте два тайловых уровня, четыре кадра анимации персонажа и переходы через двери-триггеры. В **Project → Edit scene** откройте `yard` или `bridge` для рисования. Новый проект можно начать с **Empty 2D** или **Empty 3D**. Свои проекты открывайте в **My projects**. [Руководство по 2D](docs/editor.md#2d-сцены)
 
@@ -12,15 +16,14 @@ Forge3D — игровой движок и редактор 2D- и 3D-сцен �
 
 У игры может быть собственный Cargo-пакет. Сохраните проект, выберите **Project → Initialize Rust game…** и откройте **Inspector → Gameplay components → Add Component → project.spin**. Пакет `game-code` объявляет поля компонента и его систему. Редактор читает схему из собранной игры, а **Play** запускает её в отдельном окне. Экспорт включает тот же пакет. [Скачать пример Rust-Starter](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.6.0/Rust-Starter.zip) · [Руководство по Rust-проектам](docs/gameplay.md#rust-проект-игры)
 
-## Скачать Forge3D 1.7.0
+## Скачать Forge3D 1.8.0
 
-| Платформа | Редактор Forge3D | Игра Afterlight |
+| Платформа | Редактор Forge3D | Игра Signal Foundry |
 | --- | --- | --- |
-| macOS · Apple Silicon | [Forge3D.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.7.0/Forge3D-1.7.0-macOS-arm64.zip) | [Afterlight.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.7.0/Afterlight-1.7.0-macOS-arm64.zip) |
+| Windows x64 | [Forge3D.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Forge3D-1.8.0-Windows-x64.zip) | [Signal Foundry.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Signal-Foundry-1.8.0-Windows-x64.zip) |
+| macOS · Apple Silicon | [Forge3D.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Forge3D-1.8.0-macOS-arm64.zip) | [Signal Foundry.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Signal-Foundry-1.8.0-macOS-arm64.zip) |
 
-Распакуйте ZIP и откройте приложение. Сборки имеют ad-hoc подпись без нотарификации Apple. Для запуска Rust не требуется. [Редактируемый проект Afterlight](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.7.0/Afterlight.forge-project.json) · [Описание релиза](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v1.7.0)
-
-Готовые Windows x64 сборки доступны в [релизе 1.6.0](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v1.6.0).
+Распакуйте ZIP и откройте EXE или приложение. Mac-сборки имеют ad-hoc подпись без нотарификации Apple. Для запуска Rust не нужен. [Редактируемый проект Signal Foundry](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.8.0/Signal-Foundry.forge-project.json) · [Описание релиза](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v1.8.0)
 
 ## Первый проект · измените маршрут Cloud Relay
 

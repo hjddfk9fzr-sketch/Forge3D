@@ -174,7 +174,7 @@ impl Project {
             title: "Afterlight".into(),
             identifier: "org.forge3d.afterlight".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            version_code: 170,
+            version_code: 180,
             ..Application::default()
         };
         let mut menu = crate::canvas2d::empty_2d();

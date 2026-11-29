@@ -1,6 +1,7 @@
 mod afterlight;
 mod cloud_relay;
 mod linked;
+mod signal_foundry;
 use crate::gameplay::slot;
 use crate::{
     game::{valid_id, Game},
@@ -83,7 +84,7 @@ impl Project {
         first.application.title = "Forge3D · Two Workshops".into();
         first.application.identifier = "com.forge3d.betademo".into();
         first.application.version = env!("CARGO_PKG_VERSION").into();
-        first.application.version_code = 170;
+        first.application.version_code = 180;
         first.objects[0].script = Some(
             r#"fn update(object, dt, input) {
                 if input.x > 0.5 { object.next_scene = "workshop"; }

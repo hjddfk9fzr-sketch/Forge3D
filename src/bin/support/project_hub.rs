@@ -366,6 +366,11 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
             Action::PlatformerDemo,
         ),
         (
+            "Signal Foundry",
+            "3D course with mesh collisions, a navigation agent and animation states.",
+            Action::FoundryDemo,
+        ),
+        (
             "Cloud Relay",
             "3D platforming through floating islands.",
             Action::CloudRelay,

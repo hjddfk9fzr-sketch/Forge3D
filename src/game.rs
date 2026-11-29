@@ -107,6 +107,7 @@ impl Game {
 }
 
 pub struct GamePlayback {
+    profile: crate::performance::Timing,
     game: Game,
     current: String,
     play: Playback,
@@ -135,6 +136,7 @@ impl GamePlayback {
         game.validate_components()?;
         let play = Playback::new(game.start_scene()?.clone())?;
         Ok(Self {
+            profile: Default::default(),
             current: game.start.clone(),
             game,
             play,
@@ -191,9 +193,16 @@ impl GamePlayback {
         self.tick_input(movement, &InputControls::default(), dt)
     }
 
+    pub fn profile(&self) -> crate::performance::Timing {
+        self.profile
+    }
+
     pub fn tick_input(&mut self, movement: Vec2, controls: &InputControls, dt: f32) -> bool {
+        self.profile = Default::default();
         if !self.play.has_scene_request() {
             self.play.tick_input(movement, controls, dt);
+            self.profile = self.play.profile;
+            let author = std::time::Instant::now();
             if let Err(error) = self.systems.tick(
                 &mut self.play,
                 &self.game.prefabs,
@@ -206,6 +215,7 @@ impl GamePlayback {
             ) {
                 self.errors.push(error);
             }
+            self.profile.logic += author.elapsed();
         }
         self.sounds.clear();
         let mut next = None;

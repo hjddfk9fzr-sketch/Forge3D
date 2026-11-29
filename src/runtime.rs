@@ -24,6 +24,8 @@ pub struct Scene {
     pub camera: View,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas2d: Option<crate::canvas2d::Canvas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<crate::navigation::Mesh>,
     pub objects: Vec<Object>,
     pub models: Vec<Model>,
     #[serde(default)]
@@ -49,6 +51,7 @@ impl PartialEq for Scene {
             && self.title == other.title
             && self.camera == other.camera
             && self.canvas2d == other.canvas2d
+            && self.navigation == other.navigation
             && self.objects == other.objects
             && self.models == other.models
             && self.scripts == other.scripts
@@ -109,6 +112,13 @@ pub struct Object {
     pub components: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<Player>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_graph: Option<crate::animation_graph::Graph>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub graph_state: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_agent: Option<crate::navigation::Agent>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub animation_blend: f32,
     #[doc(hidden)]
@@ -181,6 +191,9 @@ impl Object {
         Self {
             prefab: None,
             animation: None,
+            animation_graph: None,
+            graph_state: None,
+            nav_agent: None,
             animation_blend: 0.,
             animation_blend_state: None,
             animation_markers: Default::default(),
@@ -351,6 +364,7 @@ impl Scene {
             title: "Untitled Scene".into(),
             camera: View::default(),
             canvas2d: None,
+            navigation: None,
             objects: Vec::new(),
             models: Vec::new(),
             scripts: Vec::new(),
@@ -811,6 +825,12 @@ fn on_event(object, event) {
         if let Some(canvas) = &self.canvas2d {
             canvas.validate(self)?;
         }
+        if let Some(mesh) = &self.navigation {
+            if self.canvas2d.is_some() {
+                return Err("Navigation meshes require a 3D scene.".into());
+            }
+            mesh.validate()?;
+        }
         if !self
             .camera
             .target
@@ -861,6 +881,24 @@ fn on_event(object, event) {
                 Shape::Model(index) => self.models.get(index),
                 _ => None,
             };
+            if object
+                .animation_graph
+                .as_ref()
+                .is_some_and(|graph| !graph.validate(model))
+            {
+                return Err(format!("Invalid animation graph on {}.", object.name));
+            }
+            if object.nav_agent.is_some_and(|agent| {
+                self.canvas2d.is_some()
+                    || !object.is_character()
+                    || object.speed <= 0.
+                    || !agent
+                        .goal
+                        .into_iter()
+                        .all(|v| v.is_finite() && v.abs() <= 100_000.)
+            }) {
+                return Err(format!("{}: a navigation agent needs a 3D character body, positive speed and finite goal.", object.name));
+            }
             for (name, markers) in &object.animation_markers {
                 // Overrides for a removed clip can be recovered after reimporting it.
                 let duration = model
@@ -885,6 +923,9 @@ fn on_event(object, event) {
             if let Some(body) = &object.body {
                 body.validate()
                     .map_err(|error| format!("{}: {error}", object.name))?;
+                if body.collider == physics::ColliderKind::Mesh {
+                    physics::mesh_model(self, object)?;
+                }
                 if (object.is_dynamic() || object.is_character()) && object.parent.is_some() {
                     return Err(format!(
                         "{}: dynamic and character bodies must be at the scene root.",
@@ -1565,6 +1606,8 @@ pub struct Playback {
     script_errors: Vec<String>,
     physics: physics::World,
     physics2d: crate::canvas2d::physics::World,
+    steering: crate::navigation::Steering,
+    pub(crate) profile: crate::performance::Timing,
     accumulated: f64,
     pending_controls: InputControls,
     pub(crate) actions: GameActions,
@@ -1579,6 +1622,7 @@ impl Playback {
         scene.validate_objects()?;
         for object in &mut scene.objects {
             object.animation_blend_state = None;
+            object.graph_state = None;
         }
         let relays = crate::relay::Relays::from_scene(&scene)?;
         let mut scripts = Scripts::compile(&scene)?;
@@ -1603,6 +1647,8 @@ impl Playback {
             script_errors,
             physics,
             physics2d: Default::default(),
+            steering: Default::default(),
+            profile: Default::default(),
             accumulated: 0.,
             pending_controls: InputControls::default(),
             actions: GameActions::default(),
@@ -1672,6 +1718,7 @@ impl Playback {
             0.
         };
         self.animation_events.clear();
+        self.profile = Default::default();
         let movement = (movement + self.scene.bindings.move_axis(controls)).clamp_length_max(1.);
         self.actions = GameActions {
             movement,
@@ -1691,7 +1738,16 @@ impl Playback {
     }
 
     fn run_step(&mut self, movement: Vec2, dt: f32) {
-        for object in &mut self.scene.objects {
+        let started = std::time::Instant::now();
+        let mut previous = Vec::new();
+        for (index, object) in self.scene.objects.iter_mut().enumerate() {
+            if object.animation_graph.is_some() {
+                previous.push((index, object.position));
+                if object.animation_blend_state.is_none() {
+                    object.animation_blend_state =
+                        Some(animation::BlendState::new(object.animation.as_ref()));
+                }
+            }
             if object.animation_blend > 0.
                 && object.animation_blend_state.is_none()
                 && matches!(object.shape, Shape::Model(_))
@@ -1720,14 +1776,18 @@ impl Playback {
         }
         self.scripts
             .step(&mut self.scene, &input, dt, &mut self.script_errors);
+        self.steering.update(&self.scene, dt);
+        let physics_started = std::time::Instant::now();
         let events = if self.scene.canvas2d.is_some() {
             Some(self.physics2d.step(&mut self.scene, actions, dt))
         } else {
-            self.physics
-                .borrow_mut()
-                .as_mut()
-                .map(|physics| physics.step(&mut self.scene, movement, actions.jump))
+            self.physics.borrow_mut().as_mut().map(|physics| {
+                physics.step(&mut self.scene, movement, actions.jump, &self.steering.axes)
+            })
         };
+        let physics_time = physics_started.elapsed();
+        self.profile.physics += physics_time;
+        self.profile.steps += 1;
         if let Some(events) = events {
             self.scripts
                 .extend_effects(self.relays.events(&events, &self.scene));
@@ -1736,6 +1796,25 @@ impl Playback {
             let preserved = events.len().min(4096 - self.events.len());
             self.dropped_events += events.len() - preserved;
             self.events.extend(events.into_iter().take(preserved));
+        }
+        {
+            let world = self.physics.borrow();
+            for (index, position) in previous {
+                let object = &mut self.scene.objects[index];
+                let graph = object.animation_graph.as_ref().unwrap();
+                let dx = object.position[0] - position[0];
+                let dz = object.position[2] - position[2];
+                let moving = dx.hypot(dz) > 0.0001;
+                let grounded = world
+                    .as_ref()
+                    .is_some_and(|physics| physics.grounded(index));
+                let (state, blend) = graph.advance(object.graph_state, moving, grounded);
+                if object.graph_state != Some(state) {
+                    object.animation = Some(graph.player(state));
+                    object.animation_blend = blend;
+                    object.graph_state = Some(state);
+                }
+            }
         }
         let first_event = self.animation_events.len();
         {
@@ -1790,6 +1869,7 @@ impl Playback {
         );
         self.scripts
             .camera(&mut self.scene, &input, dt, &mut self.script_errors);
+        self.profile.logic += started.elapsed().saturating_sub(physics_time);
     }
 
     pub(crate) fn has_scene_request(&self) -> bool {
@@ -1982,6 +2062,7 @@ pub async fn run_measured_with_systems(
         }
         playback.take_events();
         clear_background(Color::from_rgba(22, 28, 42, 255));
+        let drawing = benchmark.as_ref().map(|_| std::time::Instant::now());
         prepared.draw(
             playback.scene(),
             &playback.scene().camera.camera(),
@@ -2012,9 +2093,12 @@ pub async fn run_measured_with_systems(
             playback.progress(),
         );
         let submit = frame_started.map(|at| at.elapsed());
+        let render = drawing.map(|at| at.elapsed());
         next_frame().await;
-        if let (Some(measure), Some(at), Some(submit)) = (&mut benchmark, frame_started, submit) {
-            if measure.frame(submit, at.elapsed()) {
+        if let (Some(measure), Some(at), Some(submit), Some(render)) =
+            (&mut benchmark, frame_started, submit, render)
+        {
+            if measure.frame(submit, at.elapsed(), render, playback.profile()) {
                 println!(
                     "{}",
                     measure.report(&start, [screen_width() as u32, screen_height() as u32])

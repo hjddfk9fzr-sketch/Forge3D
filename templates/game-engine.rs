@@ -12,7 +12,7 @@ mod lighting;
 #[allow(dead_code)]
 pub mod performance;
 #[allow(dead_code)]
-mod physics;
+pub mod physics;
 #[allow(dead_code)]
 mod presentation;
 #[allow(dead_code)]
@@ -27,3 +27,6 @@ mod settings;
 pub mod workshop;
 pub mod relay;
 pub mod component;
+
+pub mod navigation;
+pub mod animation_graph;

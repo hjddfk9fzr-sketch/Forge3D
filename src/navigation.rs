@@ -1,0 +1,281 @@
+//! A bounded, single-surface navigation mesh baked from static 3D colliders.
+use crate::runtime::Scene;
+use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
+
+const MAX_CELLS: usize = 32_768;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Agent {
+    pub goal: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bake {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub cell: f32,
+    pub radius: f32,
+    pub height: f32,
+    pub step: f32,
+    pub slope_degrees: f32,
+    pub mask: u32,
+}
+
+impl Default for Bake {
+    fn default() -> Self {
+        Self {
+            min: [-10., -1., -10.],
+            max: [10., 3., 10.],
+            cell: 0.5,
+            radius: 0.3,
+            height: 1.,
+            step: 0.3,
+            slope_degrees: 45.,
+            mask: u32::MAX,
+        }
+    }
+}
+
+impl Bake {
+    pub(crate) fn dimensions(self) -> Result<[u16; 2], String> {
+        let delta = Vec3::from_array(self.max) - Vec3::from_array(self.min);
+        if !self
+            .min
+            .into_iter()
+            .chain(self.max)
+            .all(|v| v.is_finite() && v.abs() <= 100_000.)
+            || !delta.cmpgt(Vec3::ZERO).all()
+            || !(0.1..=10.).contains(&self.cell)
+            || !(0.05..=10.).contains(&self.radius)
+            || !(self.radius * 2. ..=20.).contains(&self.height)
+            || !(0.01..=5.).contains(&self.step)
+            || !(0. ..=65.).contains(&self.slope_degrees)
+        {
+            return Err("Invalid navigation bounds or agent dimensions.".into());
+        }
+        let width = (delta.x / self.cell).floor() as usize;
+        let depth = (delta.z / self.cell).floor() as usize;
+        if width == 0
+            || depth == 0
+            || width
+                .checked_mul(depth)
+                .is_none_or(|count| count > MAX_CELLS)
+        {
+            return Err(
+                "Navigation bake needs between 1 and 32768 cells. Adjust bounds or cell size."
+                    .into(),
+            );
+        }
+        Ok([width as u16, depth as u16])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mesh {
+    pub bake: Bake,
+    pub(crate) heights: std::sync::Arc<[Option<f32>]>,
+}
+
+impl Mesh {
+    pub fn bake(scene: &Scene, settings: Bake) -> Result<Self, String> {
+        if scene.canvas2d.is_some() {
+            return Err("Navigation mesh baking is available on 3D scenes.".into());
+        }
+        let mut scene = scene.clone();
+        scene.assign_ids()?;
+        scene.validate_objects()?;
+        let dimensions = settings.dimensions()?;
+        let world =
+            crate::physics::Physics::new(&scene)?.ok_or("Add static colliders before baking.")?;
+        let heights = world.sample_navigation(settings, dimensions);
+        if heights.iter().all(Option::is_none) {
+            return Err("No walkable surface found in the bake bounds.".into());
+        }
+        Ok(Self {
+            bake: settings,
+            heights: heights.into(),
+        })
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let [width, depth] = self.bake.dimensions()?;
+        if self.heights.len() != usize::from(width) * usize::from(depth)
+            || self
+                .heights
+                .iter()
+                .flatten()
+                .any(|y| !(self.bake.min[1]..=self.bake.max[1]).contains(y))
+        {
+            return Err("Invalid baked navigation mesh.".into());
+        }
+        Ok(())
+    }
+
+    pub fn walkable_cells(&self) -> usize {
+        self.heights.iter().flatten().count()
+    }
+
+    fn center(&self, index: usize, width: usize, height: f32) -> Vec3 {
+        let [x, _, z] = self.bake.min;
+        vec3(
+            x + (index % width) as f32 * self.bake.cell + self.bake.cell * 0.5,
+            height,
+            z + (index / width) as f32 * self.bake.cell + self.bake.cell * 0.5,
+        )
+    }
+
+    /// Route through adjacent cells on the baked surface. Waypoints are in world coordinates.
+    pub fn route(&self, from: [f32; 3], to: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+        let [width, depth] = self.bake.dimensions().ok()?.map(usize::from);
+        if self.heights.len() != width * depth {
+            return None;
+        }
+        let nearest = |point: Vec3| {
+            self.heights
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &y)| {
+                    let delta = self.center(i, width, y?) - point;
+                    let horizontal = delta.x.hypot(delta.z);
+                    (horizontal <= 2. * self.bake.cell
+                        && delta.y.abs() <= self.bake.height + self.bake.step)
+                        .then_some((horizontal + delta.y.abs() * 0.25, i))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, i)| i)
+        };
+        let from = Vec3::from_array(from);
+        let to = Vec3::from_array(to);
+        let start = nearest(from)?;
+        let goal = nearest(to)?;
+        let heuristic =
+            |i: usize| (i % width).abs_diff(goal % width) + (i / width).abs_diff(goal / width);
+        let mut pending =
+            BinaryHeap::from([(Reverse(heuristic(start)), Reverse(0), Reverse(start))]);
+        let mut previous = vec![usize::MAX; self.heights.len()];
+        let mut costs = vec![usize::MAX; self.heights.len()];
+        costs[start] = 0;
+        while let Some((_, Reverse(cost), Reverse(index))) = pending.pop() {
+            if cost != costs[index] {
+                continue;
+            }
+            if index == goal {
+                let mut route = vec![self.center(goal, width, self.heights[goal]?).to_array()];
+                let mut i = goal;
+                while i != start {
+                    i = previous[i];
+                    route.push(self.center(i, width, self.heights[i]?).to_array());
+                }
+                route.reverse();
+                return Some(route);
+            }
+            let col = index % width;
+            let row = index / width;
+            let height = self.heights[index]?;
+            let neighbors = [
+                (col > 0).then(|| index - 1),
+                (col + 1 < width).then_some(index + 1),
+                (row > 0).then(|| index - width),
+                (row + 1 < depth).then_some(index + width),
+            ];
+            for next in neighbors.into_iter().flatten() {
+                if cost + 1 < costs[next]
+                    && self.heights[next].is_some_and(|y| (y - height).abs() <= self.bake.step)
+                {
+                    costs[next] = cost + 1;
+                    previous[next] = index;
+                    pending.push((
+                        Reverse(cost + 1 + heuristic(next)),
+                        Reverse(cost + 1),
+                        Reverse(next),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn draw(&self, camera: &Camera3D) {
+        let Ok([width, _]) = self.bake.dimensions() else {
+            return;
+        };
+        let h = self.bake.cell * 0.5;
+        set_camera(camera);
+        let color = Color::from_rgba(64, 200, 242, 155);
+        for (i, y) in self
+            .heights
+            .iter()
+            .enumerate()
+            .step_by(self.heights.len().div_ceil(4096).max(1))
+        {
+            let Some(y) = y else { continue };
+            let p = self.center(i, usize::from(width), y + 0.045);
+            let corners = [
+                p + vec3(-h, 0., -h),
+                p + vec3(h, 0., -h),
+                p + vec3(h, 0., h),
+                p + vec3(-h, 0., h),
+            ];
+            for edge in 0..4 {
+                draw_line_3d(corners[edge], corners[(edge + 1) % 4], color);
+            }
+            draw_line_3d(corners[0], corners[2], color);
+        }
+        set_default_camera();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Steering {
+    routes: HashMap<u64, Route>,
+    pub(crate) axes: HashMap<u64, Vec2>,
+}
+
+struct Route {
+    goal: [f32; 3],
+    points: Vec<[f32; 3]>,
+    next: usize,
+}
+
+impl Steering {
+    pub fn update(&mut self, scene: &Scene, dt: f32) {
+        self.axes.clear();
+        for object in &scene.objects {
+            let Some(agent) = object.nav_agent else {
+                continue;
+            };
+            let route = self.routes.entry(object.id).or_insert_with(|| Route {
+                goal: agent.goal,
+                points: Vec::new(),
+                next: 0,
+            });
+            if let Some(mesh) = &scene.navigation {
+                if route.goal != agent.goal || route.points.is_empty() && route.next == 0 {
+                    route.goal = agent.goal;
+                    route.points = mesh.route(object.position, agent.goal).unwrap_or_default();
+                    route.next = usize::from(route.points.is_empty());
+                }
+            }
+            let delta = |p: [f32; 3]| vec2(p[0] - object.position[0], p[2] - object.position[2]);
+            while route
+                .points
+                .get(route.next)
+                .is_some_and(|p| delta(*p).length() <= 0.045)
+            {
+                route.next += 1;
+            }
+            let movement = route.points.get(route.next).map_or(Vec2::ZERO, |p| {
+                (delta(*p) / (dt * object.speed).max(0.001)).clamp_length_max(1.)
+            });
+            self.axes.insert(object.id, movement);
+        }
+        if self.routes.len() > self.axes.len() {
+            self.routes.retain(|id, _| self.axes.contains_key(id));
+        }
+    }
+}

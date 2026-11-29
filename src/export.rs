@@ -151,6 +151,8 @@ fn write_game(
             include_str!("performance.rs"),
         )?;
         fs::write(directory.join("src/physics.rs"), include_str!("physics.rs"))?;
+        fs::write(directory.join("src/navigation.rs"), include_str!("navigation.rs"))?;
+        fs::write(directory.join("src/animation_graph.rs"), include_str!("animation_graph.rs"))?;
         fs::write(
             directory.join("src/presentation.rs"),
             include_str!("presentation.rs"),

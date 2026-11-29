@@ -1,4 +1,4 @@
-use crate::runtime::Scene;
+use crate::runtime::{Object, Scene, Shape as RenderShape};
 use macroquad::prelude::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,42 @@ pub enum ColliderKind {
     Box,
     Sphere,
     Capsule,
+    Compound,
+    Mesh,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ColliderPart {
+    pub collider: ColliderKind,
+    pub size: [f32; 3],
+    pub offset: [f32; 3],
+    pub rotation: [f32; 3],
+}
+
+impl Default for ColliderPart {
+    fn default() -> Self {
+        Self {
+            collider: ColliderKind::Box,
+            size: [1.; 3],
+            offset: [0.; 3],
+            rotation: [0.; 3],
+        }
+    }
+}
+
+fn all_layers() -> u32 {
+    u32::MAX
+}
+fn is_all_layers(value: &u32) -> bool {
+    *value == all_layers()
+}
+fn is_layer_zero(value: &u8) -> bool {
+    *value == 0
+}
+fn valid_size(size: [f32; 3]) -> bool {
+    size.into_iter()
+        .all(|value| (0.001..=10_000.).contains(&value))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +67,12 @@ pub struct Body {
     /// Full box dimensions, or the sphere's diameter in the X field.
     pub size: [f32; 3],
     pub sensor: bool,
+    #[serde(skip_serializing_if = "is_layer_zero")]
+    pub layer: u8,
+    #[serde(skip_serializing_if = "is_all_layers")]
+    pub mask: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<ColliderPart>,
     pub gravity_scale: f32,
     pub friction: f32,
     pub restitution: f32,
@@ -46,6 +88,9 @@ impl Default for Body {
             collider: ColliderKind::Box,
             size: [1.; 3],
             sensor: false,
+            layer: 0,
+            mask: all_layers(),
+            parts: Vec::new(),
             gravity_scale: 1.,
             friction: 0.5,
             restitution: 0.,
@@ -66,13 +111,31 @@ impl Body {
         }
     }
 
+    fn groups(&self) -> InteractionGroups {
+        InteractionGroups::new(
+            Group::from_bits_retain(1_u32 << self.layer),
+            Group::from_bits_retain(self.mask),
+        )
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !self
-            .size
-            .into_iter()
-            .all(|value| (0.001..=10_000.).contains(&value))
+        if !valid_size(self.size) || self.layer >= 32 {
+            return Err("Use positive collider dimensions and a collision layer from 0 to 31.");
+        }
+        if self.collider == ColliderKind::Mesh && self.kind != BodyKind::Static {
+            return Err("Mesh colliders require a static body.");
+        }
+        if self.parts.len() > 32
+            || (self.collider == ColliderKind::Compound && self.parts.is_empty())
+            || self.parts.iter().any(|p| {
+                !matches!(
+                    p.collider,
+                    ColliderKind::Box | ColliderKind::Sphere | ColliderKind::Capsule
+                ) || !valid_size(p.size)
+                    || !p.offset.into_iter().chain(p.rotation).all(f32::is_finite)
+            })
         {
-            return Err("Collider dimensions must be between 0.001 and 10000.");
+            return Err("A compound collider needs 1–32 valid primitive parts.");
         }
         if self.kind == BodyKind::Character
             && (self.collider != ColliderKind::Capsule || self.sensor || self.gravity_scale < 0.)
@@ -155,6 +218,7 @@ struct Entry {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     pose: Pose,
+    mesh_local: Option<Mat4>,
     vertical_speed: f32,
     grounded: bool,
     moved_on_ground: bool,
@@ -213,28 +277,136 @@ fn poses(scene: &Scene) -> Vec<Pose> {
     poses
 }
 
-fn capsule(config: &Body, scale: Vec3) -> (f32, f32) {
-    let radius = (0.5 * config.size[0] * scale.x.max(scale.z)).clamp(0.0005, 10_000.);
-    let half_segment = (0.5 * config.size[1] * scale.y - radius).clamp(0., 10_000.);
+fn capsule(size: [f32; 3], scale: Vec3) -> (f32, f32) {
+    let radius = (0.5 * size[0] * scale.x.max(scale.z)).clamp(0.0005, 10_000.);
+    let half_segment = (0.5 * size[1] * scale.y - radius).clamp(0., 10_000.);
     (half_segment, radius)
 }
 
-fn shape(config: &Body, scale: Vec3) -> SharedShape {
-    let size = Vec3::from_array(config.size) * scale;
-    match config.collider {
+fn primitive(kind: ColliderKind, dimensions: [f32; 3], scale: Vec3) -> SharedShape {
+    let size = Vec3::from_array(dimensions) * scale;
+    match kind {
         ColliderKind::Box => {
             let half = (size * 0.5).clamp(Vec3::splat(0.0005), Vec3::splat(10_000.));
             SharedShape::cuboid(half.x, half.y, half.z)
         }
         ColliderKind::Capsule => {
-            let (half, radius) = capsule(config, scale);
+            let (half, radius) = capsule(dimensions, scale);
             SharedShape::capsule_y(half, radius)
         }
         ColliderKind::Sphere => {
-            let radius = (config.size[0] * scale.max_element() * 0.5).clamp(0.0005, 10_000.);
+            let radius = (dimensions[0] * scale.max_element() * 0.5).clamp(0.0005, 10_000.);
             SharedShape::ball(radius)
         }
+        _ => unreachable!("compound and mesh shapes are built separately"),
     }
+}
+
+fn part_pose(part: &ColliderPart, scale: Vec3) -> Pose {
+    let [x, y, z] = part.rotation.map(f32::to_radians);
+    Pose {
+        center: Vec3::from_array(part.offset) * scale,
+        rotation: Quat::from_euler(EulerRot::XYZ, x, y, z),
+        scale,
+    }
+}
+
+pub(crate) fn mesh_model<'a>(
+    scene: &'a Scene,
+    object: &Object,
+) -> Result<&'a crate::runtime::Model, String> {
+    let model = match object.shape {
+        RenderShape::Model(index) => scene.models.get(index),
+        _ => None,
+    };
+    model
+        .filter(|model| {
+            model.rig.is_none() && model.parts.iter().any(|part| part.indices.len() >= 3)
+        })
+        .ok_or_else(|| {
+            format!(
+                "{}: a mesh collider needs a static imported model.",
+                object.name
+            )
+        })
+}
+
+fn mesh_shape(scene: &Scene, object: &Object, local: Mat4) -> Result<SharedShape, String> {
+    let model = mesh_model(scene, object)?;
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for part in model.parts.iter() {
+        let start = u32::try_from(vertices.len()).map_err(|_| "Collider mesh is too large.")?;
+        if vertices.len().saturating_add(part.vertices.len()) > 1_000_000 {
+            return Err(format!(
+                "{}: collider mesh exceeds one million vertices.",
+                object.name
+            ));
+        }
+        for vertex in &part.vertices {
+            let point = local.transform_point3(Vec3::from_array(vertex.position));
+            if !point.is_finite() {
+                return Err(format!("{}: invalid mesh collider vertex.", object.name));
+            }
+            vertices.push(point.to_array().into());
+        }
+        let (part_triangles, remainder) = part.indices.as_chunks::<3>();
+        if !remainder.is_empty() {
+            return Err(format!(
+                "{}: expected triangles in the collider mesh.",
+                object.name
+            ));
+        }
+        for triangle in part_triangles {
+            if triangle
+                .iter()
+                .any(|&index| index as usize >= part.vertices.len())
+            {
+                return Err(format!("{}: invalid mesh collider index.", object.name));
+            }
+            if triangles.len() == 1_000_000 {
+                return Err(format!(
+                    "{}: collider mesh exceeds one million triangles.",
+                    object.name
+                ));
+            }
+            triangles.push([
+                start + triangle[0],
+                start + triangle[1],
+                start + triangle[2],
+            ]);
+        }
+    }
+    SharedShape::trimesh(vertices, triangles).map_err(|error| format!("{}: {error}", object.name))
+}
+
+fn collider_shape(
+    scene: &Scene,
+    object: &Object,
+    config: &Body,
+    pose: Pose,
+    local: Mat4,
+) -> Result<SharedShape, String> {
+    match config.collider {
+        ColliderKind::Compound => Ok(SharedShape::compound(
+            config
+                .parts
+                .iter()
+                .map(|part| {
+                    (
+                        part_pose(part, pose.scale).isometry(),
+                        primitive(part.collider, part.size, pose.scale),
+                    )
+                })
+                .collect(),
+        )),
+        ColliderKind::Mesh => mesh_shape(scene, object, local),
+        kind => Ok(primitive(kind, config.size, pose.scale)),
+    }
+}
+
+fn mesh_local(pose: Pose, world: Mat4) -> Mat4 {
+    Mat4::from_rotation_translation(pose.rotation, pose.center).inverse() * world
 }
 
 impl Physics {
@@ -260,6 +432,67 @@ impl Physics {
         Ok(Some(world))
     }
 
+    pub(crate) fn grounded(&self, index: usize) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.index == index && entry.grounded)
+    }
+
+    pub(crate) fn sample_navigation(
+        &self,
+        settings: crate::navigation::Bake,
+        [width, depth]: [u16; 2],
+    ) -> Vec<Option<f32>> {
+        let radius = settings.radius + settings.cell * 0.3;
+        let half = (settings.height * 0.5 - radius).max(0.);
+        let clearance = SharedShape::capsule_y(half, radius);
+        let allowed = |_: ColliderHandle, collider: &Collider| {
+            (collider.collision_groups().memberships.bits() & settings.mask) != 0
+        };
+        let filter = QueryFilter::only_fixed()
+            .exclude_sensors()
+            .predicate(&allowed);
+        let mut heights = Vec::with_capacity(usize::from(width) * usize::from(depth));
+        for z in 0..depth {
+            for x in 0..width {
+                let x = settings.min[0] + settings.cell * (f32::from(x) + 0.5);
+                let z = settings.min[2] + settings.cell * (f32::from(z) + 0.5);
+                let ray = Ray::new(point![x, settings.max[1], z], -Vector::y());
+                let floor = self
+                    .queries
+                    .cast_ray_and_get_normal(
+                        &self.bodies,
+                        &self.colliders,
+                        &ray,
+                        settings.max[1] - settings.min[1],
+                        true,
+                        filter,
+                    )
+                    .and_then(|(_, hit)| {
+                        if hit.time_of_impact < 0.001
+                            || hit.normal.y < settings.slope_degrees.to_radians().cos()
+                        {
+                            return None;
+                        }
+                        let y = ray.point_at(hit.time_of_impact).y;
+                        let pose = Isometry::translation(x, y + half + radius + 0.06, z);
+                        self.queries
+                            .intersection_with_shape(
+                                &self.bodies,
+                                &self.colliders,
+                                &pose,
+                                clearance.as_ref(),
+                                filter,
+                            )
+                            .is_none()
+                            .then_some(y)
+                    });
+                heights.push(floor);
+            }
+        }
+        heights
+    }
+
     pub(crate) fn moving_on_ground(&self, index: usize) -> bool {
         self.entries
             .iter()
@@ -282,6 +515,35 @@ impl Physics {
                 ));
             }
             indices.insert(object.id, index);
+        }
+        let matrices = scene
+            .objects
+            .iter()
+            .any(|o| {
+                o.body
+                    .as_ref()
+                    .is_some_and(|b| b.collider == ColliderKind::Mesh)
+            })
+            .then(|| scene.world_transforms());
+        // Prepare fallible shapes before changing the existing world.
+        let mut new_shapes = std::collections::HashMap::new();
+        let existing: BTreeSet<_> = self
+            .entries
+            .iter()
+            .map(|entry| self.bodies[entry.body].user_data as u64)
+            .collect();
+        for (&id, &index) in &indices {
+            if existing.contains(&id) {
+                continue;
+            }
+            let object = &scene.objects[index];
+            let config = object.body.as_ref().unwrap();
+            let pose = poses[index];
+            let local = (config.collider == ColliderKind::Mesh)
+                .then(|| mesh_local(pose, matrices.as_ref().unwrap()[index].0));
+            let shape =
+                collider_shape(scene, object, config, pose, local.unwrap_or(Mat4::IDENTITY))?;
+            new_shapes.insert(id, (shape, local));
         }
         self.entries.retain_mut(|entry| {
             let id = self.bodies[entry.body].user_data as u64;
@@ -321,8 +583,10 @@ impl Physics {
                 builder
             };
             let rigid_body = self.bodies.insert(builder.build());
+            let (shape, mesh_local) = new_shapes.remove(&object.id).unwrap();
             let collider = self.colliders.insert_with_parent(
-                ColliderBuilder::new(shape(body, pose.scale))
+                ColliderBuilder::new(shape)
+                    .collision_groups(body.groups())
                     .sensor(body.sensor)
                     .active_collision_types(ActiveCollisionTypes::all())
                     .friction(body.friction)
@@ -337,6 +601,7 @@ impl Physics {
                 body: rigid_body,
                 collider,
                 pose,
+                mesh_local,
                 vertical_speed: 0.,
                 grounded: false,
                 moved_on_ground: false,
@@ -396,8 +661,19 @@ impl Physics {
             }))
     }
 
-    pub(crate) fn step(&mut self, scene: &mut Scene, input: Vec2, jump: bool) -> Vec<Event> {
+    pub(crate) fn step(
+        &mut self,
+        scene: &mut Scene,
+        input: Vec2,
+        jump: bool,
+        steering: &std::collections::HashMap<u64, Vec2>,
+    ) -> Vec<Event> {
         let poses = poses(scene);
+        let matrices = self
+            .entries
+            .iter()
+            .any(|entry| entry.mesh_local.is_some())
+            .then(|| scene.world_transforms());
         let mut refresh_queries = false;
         for entry in &mut self.entries {
             let object = &scene.objects[entry.index];
@@ -409,9 +685,20 @@ impl Physics {
             if !pose.valid() {
                 continue;
             }
-            if (pose.scale - entry.pose.scale).abs().max_element() > 0.00001 {
-                refresh_queries = true;
-                self.colliders[entry.collider].set_shape(shape(config, pose.scale));
+            let local = entry
+                .mesh_local
+                .map(|_| mesh_local(pose, matrices.as_ref().unwrap()[entry.index].0));
+            let mesh_changed = local
+                .zip(entry.mesh_local)
+                .is_some_and(|(next, previous)| !next.abs_diff_eq(previous, 0.0001));
+            if mesh_changed || (pose.scale - entry.pose.scale).abs().max_element() > 0.00001 {
+                if let Ok(shape) =
+                    collider_shape(scene, object, config, pose, local.unwrap_or(Mat4::IDENTITY))
+                {
+                    refresh_queries = true;
+                    self.colliders[entry.collider].set_shape(shape);
+                    entry.mesh_local = local;
+                }
             } else {
                 pose.scale = entry.pose.scale;
             }
@@ -458,11 +745,12 @@ impl Physics {
             }
             let config = object.body.as_ref().unwrap();
             let gravity = y.min(0.) * config.gravity_scale;
-            if jump && entry.grounded {
+            let autonomous = steering.get(&object.id);
+            if jump && autonomous.is_none() && entry.grounded {
                 entry.vertical_speed = (-2. * gravity * config.jump_height).sqrt();
             }
             entry.vertical_speed += gravity * STEP;
-            let axes = input.clamp_length_max(1.) * object.speed;
+            let axes = autonomous.copied().unwrap_or(input).clamp_length_max(1.) * object.speed;
             let angle = config.max_slope_degrees.to_radians();
             let controller = rapier3d::control::KinematicCharacterController {
                 max_slope_climb_angle: angle,
@@ -480,7 +768,8 @@ impl Physics {
                 vector![axes.x, entry.vertical_speed, axes.y] * STEP,
                 QueryFilter::default()
                     .exclude_rigid_body(entry.body)
-                    .exclude_sensors(),
+                    .exclude_sensors()
+                    .groups(config.groups()),
                 |_| {},
             );
             entry.grounded = motion.grounded && entry.vertical_speed <= 0.;
@@ -577,6 +866,15 @@ impl Physics {
 pub fn draw_gizmos(scene: &Scene, camera: &macroquad::prelude::Camera3D) {
     use macroquad::prelude::*;
     set_camera(camera);
+    let matrices = scene
+        .objects
+        .iter()
+        .any(|o| {
+            o.body
+                .as_ref()
+                .is_some_and(|b| b.collider == ColliderKind::Mesh)
+        })
+        .then(|| scene.world_transforms());
     for (index, pose) in poses(scene).into_iter().enumerate() {
         let Some(config) = &scene.objects[index].body else {
             continue;
@@ -594,48 +892,107 @@ pub fn draw_gizmos(scene: &Scene, camera: &macroquad::prelude::Camera3D) {
                 .quad_gl
                 .push_model_matrix(Mat4::from_rotation_translation(pose.rotation, pose.center));
         }
-        let size = Vec3::from_array(config.size) * pose.scale;
         match config.collider {
-            ColliderKind::Capsule => {
-                let (half, radius) = capsule(config, pose.scale);
-                for sign in [-1., 1.] {
-                    let center = Vec3::Y * half * sign;
-                    for i in 0..24 {
-                        let angle = i as f32 * std::f32::consts::TAU / 24.;
-                        let next = (i + 1) as f32 * std::f32::consts::TAU / 24.;
-                        let radial = vec3(angle.cos(), 0., angle.sin()) * radius;
-                        draw_line_3d(
-                            center + radial,
-                            center + vec3(next.cos(), 0., next.sin()) * radius,
-                            color,
+            ColliderKind::Compound => {
+                for part in &config.parts {
+                    let local = part_pose(part, pose.scale);
+                    unsafe {
+                        get_internal_gl().quad_gl.push_model_matrix(
+                            Mat4::from_rotation_translation(local.rotation, local.center),
                         );
-                        if i % 6 == 0 {
-                            let mut previous = center + radial;
-                            for j in 1..=8 {
-                                let a = j as f32 * std::f32::consts::FRAC_PI_2 / 8.;
-                                let end =
-                                    center + radial * a.cos() + Vec3::Y * radius * sign * a.sin();
-                                draw_line_3d(previous, end, color);
-                                previous = end;
-                            }
-                            if sign > 0. {
-                                draw_line_3d(center + radial, -center + radial, color);
+                    }
+                    draw_primitive_gizmo(part.collider, part.size, pose.scale, color);
+                    unsafe {
+                        get_internal_gl().quad_gl.pop_model_matrix();
+                    }
+                }
+            }
+            ColliderKind::Mesh => {
+                if let Ok(model) = mesh_model(scene, &scene.objects[index]) {
+                    let local = mesh_local(pose, matrices.as_ref().unwrap()[index].0);
+                    for (part, triangle) in model
+                        .parts
+                        .iter()
+                        .flat_map(|part| {
+                            part.indices
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .map(move |triangle| (part, triangle))
+                        })
+                        .take(2048)
+                    {
+                        for edge in 0..3 {
+                            let point = |index: u32| {
+                                part.vertices
+                                    .get(index as usize)
+                                    .map(|v| local.transform_point3(Vec3::from_array(v.position)))
+                            };
+                            if let (Some(a), Some(b)) =
+                                (point(triangle[edge]), point(triangle[(edge + 1) % 3]))
+                            {
+                                draw_line_3d(a, b, color);
                             }
                         }
                     }
                 }
             }
-            ColliderKind::Box => draw_cube_wires(Vec3::ZERO, size * 1.002, color),
-            ColliderKind::Sphere => draw_sphere_wires(
-                Vec3::ZERO,
-                config.size[0] * pose.scale.max_element() * 0.501,
-                None,
-                color,
-            ),
+            kind => draw_primitive_gizmo(kind, config.size, pose.scale, color),
         }
         unsafe {
             get_internal_gl().quad_gl.pop_model_matrix();
         }
     }
     set_default_camera();
+}
+
+fn draw_primitive_gizmo(
+    kind: ColliderKind,
+    dimensions: [f32; 3],
+    scale: Vec3,
+    color: macroquad::prelude::Color,
+) {
+    use macroquad::prelude::*;
+    match kind {
+        ColliderKind::Capsule => {
+            let (half, radius) = capsule(dimensions, scale);
+            for sign in [-1., 1.] {
+                let center = Vec3::Y * half * sign;
+                for i in 0..24 {
+                    let angle = i as f32 * std::f32::consts::TAU / 24.;
+                    let next = (i + 1) as f32 * std::f32::consts::TAU / 24.;
+                    let radial = vec3(angle.cos(), 0., angle.sin()) * radius;
+                    draw_line_3d(
+                        center + radial,
+                        center + vec3(next.cos(), 0., next.sin()) * radius,
+                        color,
+                    );
+                    if i % 6 == 0 {
+                        let mut previous = center + radial;
+                        for j in 1..=8 {
+                            let a = j as f32 * std::f32::consts::FRAC_PI_2 / 8.;
+                            let end = center + radial * a.cos() + Vec3::Y * radius * sign * a.sin();
+                            draw_line_3d(previous, end, color);
+                            previous = end;
+                        }
+                        if sign > 0. {
+                            draw_line_3d(center + radial, -center + radial, color);
+                        }
+                    }
+                }
+            }
+        }
+        ColliderKind::Box => draw_cube_wires(
+            Vec3::ZERO,
+            Vec3::from_array(dimensions) * scale * 1.002,
+            color,
+        ),
+        ColliderKind::Sphere => draw_sphere_wires(
+            Vec3::ZERO,
+            dimensions[0] * scale.max_element() * 0.501,
+            None,
+            color,
+        ),
+        _ => {}
+    }
 }

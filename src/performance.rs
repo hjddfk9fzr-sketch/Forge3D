@@ -1,6 +1,13 @@
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timing {
+    pub physics: Duration,
+    pub logic: Duration,
+    pub steps: u32,
+}
+
 const WARMUP_FRAMES: usize = 30;
 
 pub struct Benchmark {
@@ -11,6 +18,7 @@ pub struct Benchmark {
     elapsed_frames: usize,
     frame_ms: Vec<f64>,
     submit_ms: Vec<f64>,
+    stage_ms: [Vec<f64>; 3],
 }
 
 impl Benchmark {
@@ -26,18 +34,32 @@ impl Benchmark {
             elapsed_frames: 0,
             frame_ms: Vec::with_capacity(frames),
             submit_ms: Vec::with_capacity(frames),
+            stage_ms: std::array::from_fn(|_| Vec::with_capacity(frames)),
         })
     }
 
     /// 'submit' is CPU time through update and drawing command submission.
     /// 'frame' also includes the wait for the next frame.
-    pub(crate) fn frame(&mut self, submit: Duration, frame: Duration) -> bool {
+    pub(crate) fn frame(
+        &mut self,
+        submit: Duration,
+        frame: Duration,
+        render: Duration,
+        timing: Timing,
+    ) -> bool {
         self.elapsed_frames += 1;
         self.first_frame
             .get_or_insert_with(|| self.started.elapsed());
         if self.elapsed_frames > WARMUP_FRAMES {
             self.frame_ms.push(milliseconds(frame));
             self.submit_ms.push(milliseconds(submit));
+            for (samples, elapsed) in
+                self.stage_ms
+                    .iter_mut()
+                    .zip([render, timing.physics, timing.logic])
+            {
+                samples.push(milliseconds(elapsed));
+            }
         }
         self.frame_ms.len() == self.frames
     }
@@ -55,6 +77,11 @@ impl Benchmark {
             "first_frame_ms":self.first_frame.map(milliseconds),
             "frame_ms":percentiles(&mut self.frame_ms),
             "submit_ms":percentiles(&mut self.submit_ms),
+            "cpu_stages_ms": {
+                "render_submission": percentiles(&mut self.stage_ms[0]),
+                "physics": percentiles(&mut self.stage_ms[1]),
+                "game_logic": percentiles(&mut self.stage_ms[2]),
+            },
             "peak_rss_bytes":peak_rss_bytes(),
         })
     }
@@ -120,15 +147,24 @@ mod tests {
     fn benchmark_warms_up_and_reports_sorted_percentiles() {
         let mut benchmark = Benchmark::new(30, Instant::now(), Duration::from_millis(2)).unwrap();
         for _ in 0..WARMUP_FRAMES {
-            assert!(!benchmark.frame(Duration::from_secs(1), Duration::from_secs(1)));
+            assert!(!benchmark.frame(
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::ZERO,
+                Timing::default()
+            ));
         }
         for sample in (1..=30).rev() {
             let elapsed = Duration::from_millis(sample);
-            assert_eq!(benchmark.frame(elapsed / 2, elapsed), sample == 1);
+            assert_eq!(
+                benchmark.frame(elapsed / 2, elapsed, elapsed / 4, Timing::default()),
+                sample == 1
+            );
         }
         let report = benchmark.report("workshop", [1280, 720]);
         assert_eq!(report["frames"], 30);
         assert_eq!(report["decode_ms"], 2.);
+        assert_eq!(report["cpu_stages_ms"]["render_submission"]["p50"], 3.75);
         assert_eq!(report["frame_ms"], json!({"p50":15., "p95":29., "max":30.}));
     }
 }
