@@ -227,46 +227,303 @@ impl Project {
         draft.update_scene(active, scene)?;
         let stored = draft.store(after.clone())?;
         draft.prefabs.insert(link.name.clone(), stored);
-        for name in self.scenes.keys() {
-            let mut current = draft.scene(name)?;
-            let indices: Vec<_> = current
-                .objects
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| {
-                    o.prefab
-                        .as_ref()
-                        .is_some_and(|l| l.name == link.name && l.source == link.source)
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if indices.is_empty() {
-                continue;
-            }
-            let old = json(&project_object(&before.objects[index], &before, &current))?;
-            let new = json(&with_assets(&after.objects[index], &after, &mut current))?;
-            for i in indices {
-                let local = json(&current.objects[i])?;
-                let node = &mut current.objects[i];
-                let ownership = &mut node.prefab.as_mut().unwrap().overrides;
-                if name == active && node.id == id {
-                    ownership.retain(|key| !key.starts_with(path));
-                } else if !ownership
-                    .iter()
-                    .any(|key| key.starts_with(path) || path.starts_with(key))
-                {
-                    if value_at(&local, &path[..path.len() - 1]).is_some_and(Value::is_object)
-                        && value_at(&local, path) == value_at(&old, path)
-                    {
-                        patch(node, path, value_at(&new, path))?;
-                    } else if value_at(&local, path) == value_at(&new, path) {
-                        ownership.insert(path.to_vec());
-                    }
-                }
-            }
-            draft.update_scene(name, &current)?;
-        }
+        draft.propagate_property(&link.name, before, after, index, path, Some((active, id)))?;
+        draft.validate()?;
         *self = draft;
         Ok(())
     }
+
+    pub(super) fn propagate_property(
+        &mut self,
+        name: &str,
+        before: Scene,
+        after: Scene,
+        index: usize,
+        path: &[String],
+        applied: Option<(&str, u64)>,
+    ) -> Result<(), String> {
+        let mut pending = vec![(name.to_owned(), before, after, index)];
+        while let Some((base, previous, updated, source_index)) = pending.pop() {
+            let source = previous.objects[source_index].id;
+            let owners: Vec<_> = self
+                .prefabs
+                .iter()
+                .map(|(n, s)| (true, n, s))
+                .chain(self.scenes.iter().map(|(n, s)| (false, n, s)))
+                .filter(|(_, _, s)| {
+                    s.scene.objects.iter().any(|node| {
+                        node.prefab
+                            .as_ref()
+                            .is_some_and(|l| l.name == base && l.source == source)
+                    })
+                })
+                .map(|(prefab, name, _)| (prefab, name.clone()))
+                .collect();
+            for (prefab, name) in owners {
+                let mut current = if prefab {
+                    self.expand(&self.prefabs[&name])?
+                } else {
+                    self.scene(&name)?
+                };
+                let original = current.clone();
+                let old = json(&project_object(
+                    &previous.objects[source_index],
+                    &previous,
+                    &current,
+                ))?;
+                let new = json(&with_assets(
+                    &updated.objects[source_index],
+                    &updated,
+                    &mut current,
+                ))?;
+                for (i, node) in current.objects.iter_mut().enumerate() {
+                    let local = json(node)?;
+                    let Some(owner) = &mut node.prefab else {
+                        continue;
+                    };
+                    if owner.name != base || owner.source != source {
+                        continue;
+                    }
+                    if !prefab && applied == Some((name.as_str(), node.id)) {
+                        owner.overrides.retain(|key| !key.starts_with(path));
+                    } else if !owner
+                        .overrides
+                        .iter()
+                        .any(|key| key.starts_with(path) || path.starts_with(key))
+                    {
+                        if value_at(&local, &path[..path.len() - 1]).is_some_and(Value::is_object)
+                            && value_at(&local, path) == value_at(&old, path)
+                        {
+                            patch(node, path, value_at(&new, path))?;
+                            if prefab && local != json(node)? {
+                                let mut changed = original.clone();
+                                changed.models = current.models.clone();
+                                changed.scripts = current.scripts.clone();
+                                changed.objects[i] = node.clone();
+                                pending.push((name.clone(), original.clone(), changed, i));
+                            }
+                        } else if value_at(&local, path) == value_at(&new, path) {
+                            owner.overrides.insert(path.to_vec());
+                        }
+                    }
+                }
+                if prefab {
+                    let stored = self.store(current)?;
+                    self.prefabs.insert(name, stored);
+                } else {
+                    self.update_scene(&name, &current)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Project {
+    /// Restore the direct children of a linked node, preserving surviving instances.
+    pub fn revert_children(&self, scene: &mut Scene, parent: u64) -> Result<(), String> {
+        let link = scene.objects[scene.object_index(parent)?]
+            .prefab
+            .clone()
+            .ok_or("Select a linked object.")?;
+        let (source, _) = self.template(&link)?;
+        let mut draft = scene.clone();
+        let wanted: Vec<_> = source
+            .objects
+            .iter()
+            .filter(|o| o.parent == Some(link.source))
+            .collect();
+        let children: Vec<_> = draft
+            .objects
+            .iter()
+            .filter(|o| o.parent == Some(parent))
+            .cloned()
+            .collect();
+        for child in &children {
+            if !child
+                .prefab
+                .as_ref()
+                .is_some_and(|c| c.name == link.name && wanted.iter().any(|o| o.id == c.source))
+            {
+                draft.delete_object(child.id, true)?;
+            }
+        }
+        for child in wanted {
+            if !children.iter().any(|o| {
+                o.prefab
+                    .as_ref()
+                    .is_some_and(|c| c.name == link.name && c.source == child.id)
+            }) {
+                copy_branch(&source, child.id, &mut draft, parent, Some(&link.name))?;
+            }
+        }
+        draft.validate()?;
+        *scene = draft;
+        Ok(())
+    }
+
+    /// Publish additions and removals below this node to its template and its consumers.
+    pub fn apply_children(
+        &mut self,
+        active: &str,
+        scene: &Scene,
+        parent: u64,
+    ) -> Result<(), String> {
+        let link = scene.objects[scene.object_index(parent)?]
+            .prefab
+            .clone()
+            .ok_or("Select a linked object.")?;
+        let (before, _) = self.template(&link)?;
+        let mut draft = self.clone();
+        let mut current = scene.clone();
+        let mut after = before.clone();
+        let local: Vec<_> = scene
+            .objects
+            .iter()
+            .filter(|o| o.parent == Some(parent))
+            .collect();
+        let removed: Vec<_> = before
+            .objects
+            .iter()
+            .filter(|o| {
+                o.parent == Some(link.source)
+                    && !local.iter().any(|c| {
+                        c.prefab
+                            .as_ref()
+                            .is_some_and(|l| l.name == link.name && l.source == o.id)
+                    })
+            })
+            .map(|o| o.id)
+            .collect();
+        for id in &removed {
+            after.delete_object(*id, true)?;
+        }
+        let mut added = Vec::new();
+        for child in local {
+            if child.prefab.as_ref().is_some_and(|l| {
+                l.name == link.name
+                    && before
+                        .objects
+                        .iter()
+                        .any(|o| o.id == l.source && o.parent == Some(link.source))
+            }) {
+                continue;
+            }
+            let mapping = copy_branch(scene, child.id, &mut after, link.source, None)?;
+            added.push(mapping[&child.id]);
+            for (old, new) in mapping {
+                let i = current.object_index(old)?;
+                current.objects[i].prefab = Some(PrefabLink {
+                    name: link.name.clone(),
+                    source: new,
+                    overrides: Default::default(),
+                });
+            }
+        }
+        draft.update_scene(active, &current)?;
+        let stored = draft.store(after.clone())?;
+        draft.prefabs.insert(link.name.clone(), stored);
+        draft.validate_prefab_graph()?;
+        let mut pending = vec![(link.name, link.source, after, removed, added)];
+        while let Some((base, source, template, removed, added)) = pending.pop() {
+            let owners: Vec<_> = draft
+                .prefabs
+                .iter()
+                .map(|(n, s)| (true, n, s))
+                .chain(draft.scenes.iter().map(|(n, s)| (false, n, s)))
+                .filter(|(_, _, s)| {
+                    s.scene.objects.iter().any(|o| {
+                        o.prefab
+                            .as_ref()
+                            .is_some_and(|l| l.name == base && l.source == source)
+                    })
+                })
+                .map(|(p, n, _)| (p, n.clone()))
+                .collect();
+            for (prefab, name) in owners {
+                let mut owner = if prefab {
+                    draft.expand(&draft.prefabs[&name])?
+                } else {
+                    draft.scene(&name)?
+                };
+                let parents: Vec<_> = owner
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        o.prefab
+                            .as_ref()
+                            .is_some_and(|l| l.name == base && l.source == source)
+                    })
+                    .map(|o| o.id)
+                    .collect();
+                for id in parents {
+                    if !prefab && name == active && id == parent {
+                        continue;
+                    }
+                    let deleted: Vec<_> = owner
+                        .objects
+                        .iter()
+                        .filter(|o| {
+                            o.parent == Some(id)
+                                && o.prefab
+                                    .as_ref()
+                                    .is_some_and(|l| l.name == base && removed.contains(&l.source))
+                        })
+                        .map(|o| o.id)
+                        .collect();
+                    for child in &deleted {
+                        owner.delete_object(*child, true)?;
+                    }
+                    let mut created = Vec::new();
+                    for child in &added {
+                        let copied = copy_branch(&template, *child, &mut owner, id, Some(&base))?;
+                        created.push(copied[child]);
+                    }
+                    if prefab && !(created.is_empty() && deleted.is_empty()) {
+                        pending.push((name.clone(), id, owner.clone(), deleted, created));
+                    }
+                }
+                if prefab {
+                    let stored = draft.store(owner)?;
+                    draft.prefabs.insert(name, stored);
+                } else {
+                    draft.update_scene(&name, &owner)?;
+                }
+            }
+        }
+        draft.validate()?;
+        *self = draft;
+        Ok(())
+    }
+}
+
+fn copy_branch(
+    source: &Scene,
+    root: u64,
+    dest: &mut Scene,
+    parent: u64,
+    prefab: Option<&str>,
+) -> Result<BTreeMap<u64, u64>, String> {
+    let mut ids = BTreeMap::new();
+    for (index, _, _) in source.object_order() {
+        let obj = &source.objects[index];
+        let target = if obj.id == root {
+            parent
+        } else if let Some(id) = obj.parent.and_then(|p| ids.get(&p)) {
+            *id
+        } else {
+            continue;
+        };
+        let mut copy = with_assets(obj, source, dest);
+        copy.parent = Some(target);
+        if let Some(name) = prefab {
+            copy.prefab = Some(PrefabLink {
+                name: name.into(),
+                source: obj.id,
+                overrides: Default::default(),
+            });
+        }
+        ids.insert(obj.id, dest.add_object(copy)?);
+    }
+    Ok(ids)
 }

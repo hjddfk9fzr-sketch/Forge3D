@@ -163,6 +163,7 @@ enum Action {
     PlatformerDemo,
     FoundryDemo,
     VaultDemo,
+    PrefabDemo,
     Presentation,
     Script,
     ProjectSave,
@@ -199,6 +200,7 @@ impl Action {
             Self::New2d => "New 2D scene",
             Self::PlatformerDemo => "Open Afterlight",
             Self::FoundryDemo => "Open Signal Foundry",
+            Self::PrefabDemo => "Open Prefab Workshop",
             Self::VaultDemo => "Open Relay Vault",
             Self::Presentation => "Game UI Editor",
             Self::Script => "Script Editor",
@@ -240,6 +242,7 @@ impl Action {
             Self::New2d => "Create an orthographic scene with a tile layer",
             Self::PlatformerDemo => "Open the two-level 2D platformer project",
             Self::FoundryDemo => "Open the 3D navigation and physics project",
+            Self::PrefabDemo => "Explore a base prefab and its variant in two scenes",
             Self::VaultDemo => "Open the visual logic and persistence project",
             Self::Presentation => "Design the game overlay for this scene",
             Self::Script => "Rhai source",
@@ -300,7 +303,13 @@ fn batch_import_fields(ui: &mut egui::Ui, browser: &Browser, paths: &mut String)
     );
 }
 
-fn dependency_list(ui: &mut egui::Ui, project: &Project, prefab: &mut bool, owner_id: &mut String) {
+fn dependency_list(
+    ui: &mut egui::Ui,
+    project: &Project,
+    prefab: &mut bool,
+    owner_id: &mut String,
+    selected: &mut String,
+) {
     egui::ComboBox::from_id_salt("dependency-owner")
         .selected_text(format!(
             "{} · {}",
@@ -322,6 +331,7 @@ fn dependency_list(ui: &mut egui::Ui, project: &Project, prefab: &mut bool, owne
                     .clicked()
                 {
                     *prefab = is_prefab;
+                    selected.clear();
                     *owner_id = id.to_owned();
                 }
             }
@@ -331,6 +341,13 @@ fn dependency_list(ui: &mut egui::Ui, project: &Project, prefab: &mut bool, owne
     } else {
         ModelOwner::Scene(owner_id)
     };
+    if let Ok(paths) = project.resource_paths(owner) {
+        ui.collapsing(format!("Referenced resources ({})", paths.len()), |ui| {
+            for path in paths {
+                ui.selectable_value(selected, path.clone(), path);
+            }
+        });
+    }
     match project.dependencies(owner) {
         Ok(items) if items.is_empty() => {
             ui.label("No shared assets.");
@@ -356,6 +373,7 @@ struct Dialog {
     scene_id: String,
     dependencies: Option<Project>,
     prefab_dependencies: bool,
+    resource_key: String,
     shader_source: String,
     presentation: Option<UiDesigner>,
     script: Option<ScriptEditor>,
@@ -529,6 +547,10 @@ struct Editor {
     paused: bool,
     step_preview: bool,
     project: Option<OpenProject>,
+    last_draft: std::time::Instant,
+    pending_draft: bool,
+    project_undo: Vec<OpenProject>,
+    project_redo: Vec<OpenProject>,
     project_dirty: bool,
     view: View,
     viewport: egui::Rect,
@@ -604,6 +626,10 @@ impl Editor {
             paused: false,
             step_preview: false,
             project: None,
+            last_draft: std::time::Instant::now(),
+            pending_draft: false,
+            project_undo: Vec::new(),
+            project_redo: Vec::new(),
             project_dirty: false,
             viewport: egui::Rect::NOTHING,
             pixels_per_point: 1.,
@@ -1128,6 +1154,17 @@ impl Editor {
             self.pointer_edit = false;
         }
         self.dirty = self.scene != self.saved;
+        if !self.pending_draft
+            && self.has_unsaved_changes()
+            && self.last_draft.elapsed().as_secs() >= 30
+        {
+            self.last_draft = std::time::Instant::now();
+            if let (Some(open), Some(file)) = (&self.project, &self.path) {
+                if let Err(e) = open.save_draft(&self.scene, &file.with_added_extension("draft")) {
+                    self.status = format!("Autosave failed: {e}");
+                }
+            }
+        }
         self.apply_ui_scale(ctx);
     }
 
@@ -1471,7 +1508,60 @@ impl Editor {
             section(ui, "Hierarchy");
             ui.add_enabled_ui(!playing, |ui| self.context_create(ui));
         });
+        if let Some(open) = &self.project {
+            let mut next = None;
+            ui.add_enabled_ui(!playing, |ui| {
+                egui::ComboBox::from_id_salt("hierarchy_scene")
+                    .selected_text(&open.active)
+                    .show_ui(ui, |ui| {
+                        for (id, title) in open.project.scenes() {
+                            if ui
+                                .selectable_label(id == open.active, format!("{id} · {title}"))
+                                .clicked()
+                                && id != open.active
+                            {
+                                next = Some(id.to_owned());
+                            }
+                        }
+                    });
+            });
+            if let Some(id) = next {
+                if let Err(e) = self.select_project_scene(&id) {
+                    self.status = e;
+                }
+            }
+        }
         ui.add(egui::TextEdit::singleline(&mut self.object_filter).hint_text("Find objects"));
+        if !playing && !self.object_filter.trim().is_empty() {
+            let filter = self.object_filter.to_lowercase();
+            let count = self
+                .scene
+                .objects
+                .iter()
+                .filter(|o| o.name.to_lowercase().contains(&filter))
+                .count();
+            if count > 0 {
+                ui.menu_button(format!("Edit {count} matching objects"), |ui| {
+                    for visible in [true, false] {
+                        if ui
+                            .button(if visible {
+                                "Show all matches"
+                            } else {
+                                "Hide all matches"
+                            })
+                            .clicked()
+                        {
+                            for object in &mut self.scene.objects {
+                                if object.name.to_lowercase().contains(&filter) {
+                                    object.visible = visible;
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        }
         ui.label(
             RichText::new(format!(
                 "{}{}",
@@ -1726,9 +1816,32 @@ impl Editor {
     }
 
     fn prefab_inspector(&mut self, ui: &mut egui::Ui, index: usize) {
-        let Some(open) = &mut self.project else {
+        if self.project.is_none() || self.scene.objects[index].prefab.is_none() {
             return;
-        };
+        }
+        let id = self.scene.objects[index].id;
+        if ui.button("Apply child hierarchy to prefab").clicked() {
+            let result = self.checkpoint_project().and_then(|()| {
+                let open = self.project.as_mut().unwrap();
+                open.project.apply_children(&open.active, &self.scene, id)?;
+                self.scene = open.project.scene(&open.active)?;
+                self.project_dirty = true;
+                self.prepared = PreparedScene::new(&self.scene);
+                Ok(())
+            });
+            self.status = result.map_or_else(|e| e, |()| "Applied child hierarchy".into());
+            return;
+        }
+        let open = self.project.as_mut().unwrap();
+        if ui.button("Revert child hierarchy").clicked() {
+            self.status = open
+                .project
+                .revert_children(&mut self.scene, id)
+                .map_or_else(|e| e, |()| "Restored prefab children".into());
+            self.prepared = PreparedScene::new(&self.scene);
+            self.selected = self.scene.object_index(id).ok();
+            return;
+        }
         let obj = &self.scene.objects[index];
         let Some(link) = &obj.prefab else { return };
         let id = obj.id;
@@ -1756,10 +1869,21 @@ impl Editor {
             });
             let Some(apply) = command else { continue };
             let result = if apply {
+                let checkpoint = open.snapshot(&self.scene).map(|project| OpenProject {
+                    project,
+                    active: open.active.clone(),
+                });
                 open.project
                     .apply_property(&open.active, &self.scene, id, &field.path)
                     .and_then(|()| open.project.scene(&open.active))
                     .map(|scene| {
+                        if let Ok(checkpoint) = checkpoint {
+                            if self.project_undo.len() == 16 {
+                                self.project_undo.remove(0);
+                            }
+                            self.project_undo.push(checkpoint);
+                            self.project_redo.clear();
+                        }
                         self.scene = scene;
                         self.project_dirty = true;
                         self.history = project::History::default();
@@ -2565,6 +2689,47 @@ impl Editor {
             self.prompt(Action::ProjectDemo);
             ui.close_menu();
         }
+        if let Some(file) = self.path.clone().filter(|_| self.project.is_some()) {
+            let draft = file.with_added_extension("draft");
+            if draft.is_file() && ui.button("Recover autosaved project").clicked() {
+                self.status = match OpenProject::load_draft(&draft, &file).and_then(|open| {
+                    let scene = open.project.scene(&open.active)?;
+                    self.checkpoint_project()?;
+                    self.project = Some(open);
+                    self.replace_scene(scene, Some(file));
+                    self.project_dirty = true;
+                    self.pending_draft = false;
+                    Ok(())
+                }) {
+                    Ok(()) => "Recovered project draft".into(),
+                    Err(e) => e,
+                };
+                ui.close_menu();
+            }
+        }
+        for undo in [true, false] {
+            let available = if undo {
+                !self.project_undo.is_empty()
+            } else {
+                !self.project_redo.is_empty()
+            };
+            if ui
+                .add_enabled(
+                    available,
+                    egui::Button::new(if undo {
+                        "Undo project edit"
+                    } else {
+                        "Redo project edit"
+                    }),
+                )
+                .clicked()
+            {
+                if let Err(e) = self.travel_project(undo) {
+                    self.status = e;
+                }
+                ui.close_menu();
+            }
+        }
         let Some(open) = &self.project else {
             return;
         };
@@ -2718,10 +2883,48 @@ impl Editor {
         self.dirty || self.project_dirty
     }
 
+    fn project_checkpoint(&self) -> Result<OpenProject, String> {
+        let open = self.project.as_ref().ok_or("Open a project first.")?;
+        Ok(OpenProject {
+            active: open.active.clone(),
+            project: open.snapshot(&self.scene)?,
+        })
+    }
+    fn checkpoint_project(&mut self) -> Result<(), String> {
+        let open = self.project_checkpoint()?;
+        if self.project_undo.len() == 16 {
+            self.project_undo.remove(0);
+        }
+        self.project_undo.push(open);
+        self.project_redo.clear();
+        Ok(())
+    }
+    fn travel_project(&mut self, undo: bool) -> Result<(), String> {
+        let current = self.project_checkpoint()?;
+        let (from, to) = if undo {
+            (&mut self.project_undo, &mut self.project_redo)
+        } else {
+            (&mut self.project_redo, &mut self.project_undo)
+        };
+        let open = from.pop().ok_or("No project edit.")?;
+        let scene = open.project.scene(&open.active)?;
+        to.push(current);
+        self.project = Some(open);
+        self.replace_scene(scene, self.path.clone());
+        self.project_dirty = true;
+        Ok(())
+    }
+
     fn open_project(&mut self, project: Project, path: Option<PathBuf>) -> Result<(), String> {
         self.reset_rust();
         let open = OpenProject::open(project);
         let scene = open.project.scene(&open.active)?;
+        self.project_undo.clear();
+        self.project_redo.clear();
+        self.pending_draft = path
+            .as_ref()
+            .is_some_and(|p| p.with_added_extension("draft").is_file());
+        self.last_draft = std::time::Instant::now();
         self.project_dirty = path.is_none();
         self.project = Some(open);
         self.replace_scene(scene, path);
@@ -2802,6 +3005,9 @@ impl Editor {
     fn detach_project(&mut self) {
         self.reset_rust();
         self.project = None;
+        self.project_undo.clear();
+        self.project_redo.clear();
+        self.pending_draft = false;
         self.project_dirty = false;
     }
 
@@ -2875,6 +3081,7 @@ impl Editor {
             | Action::Application
             | Action::ProjectDemo
             | Action::New2d
+            | Action::PrefabDemo
             | Action::VaultDemo
             | Action::FoundryDemo
             | Action::PlatformerDemo
@@ -2913,6 +3120,7 @@ impl Editor {
             scene_id: String::new(),
             dependencies: None,
             prefab_dependencies: false,
+            resource_key: String::new(),
             shader_source: if matches!(action, Action::ColorShader) {
                 self.scene.lighting.color_shader.clone()
             } else {
@@ -2965,7 +3173,7 @@ impl Editor {
                         | Action::RenderingDemo
                         | Action::Application
                         | Action::ProjectDemo
-                        | Action::New2d | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                        | Action::New2d | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                         | Action::Presentation
                         | Action::ColorShader
                         | Action::Dependencies
@@ -2992,7 +3200,11 @@ impl Editor {
                     ui.label("Enable Use scene color shader on the object's material. An empty shader uses the standard color.");
                 }
                 if let Some(project) = &dialog.dependencies {
-                    dependency_list(ui, project, &mut dialog.prefab_dependencies, &mut dialog.scene_id);
+                    dependency_list(ui, project, &mut dialog.prefab_dependencies, &mut dialog.scene_id,&mut dialog.resource_key);
+                    if !dialog.resource_key.is_empty(){
+                        ui.label(format!("Replace {}",dialog.resource_key));
+                        ui.add(egui::TextEdit::singleline(&mut dialog.path).hint_text("Replacement file path"));
+                    }
                 }
                 if let Some((project, selected, rows)) = &mut dialog.usage {
                     let before = *selected;
@@ -3120,7 +3332,7 @@ impl Editor {
                             | Action::RenderingDemo
                             | Action::Open
                             | Action::ProjectDemo
-                            | Action::New2d | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                            | Action::New2d | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                     );
                 if discarding {
                     ui.colored_label(Color32::YELLOW, "This will discard unsaved changes.");
@@ -3128,6 +3340,8 @@ impl Editor {
                 submit = ui
                     .button(if discarding {
                         "Discard changes and continue"
+                    } else if matches!(dialog.action, Action::Dependencies) && !dialog.path.trim().is_empty() {
+                        "Validate and reimport"
                     } else if matches!(dialog.action, Action::AssetUsage | Action::Dependencies) {
                         "Close"
                     } else if matches!(
@@ -3164,6 +3378,7 @@ impl Editor {
                 | Action::Application
                 | Action::ProjectDemo
                 | Action::New2d
+                | Action::PrefabDemo
                 | Action::VaultDemo
                 | Action::FoundryDemo
                 | Action::PlatformerDemo
@@ -3188,6 +3403,18 @@ impl Editor {
                     .clone_from(&dialog.shader_source);
                 Ok("Scene color shader applied".into())
             }
+            Action::Dependencies if !dialog.path.trim().is_empty() => {
+                let checkpoint = self.project_checkpoint()?;
+                let mut candidate = checkpoint.project.clone();
+                candidate
+                    .reimport_resource(&dialog.resource_key, &self.browser.directory.join(path))?;
+                let scene = candidate.scene(&checkpoint.active)?;
+                self.checkpoint_project()?;
+                self.project.as_mut().unwrap().project = candidate;
+                self.replace_scene(scene, self.path.clone());
+                self.project_dirty = true;
+                Ok(format!("Reimported {}", dialog.resource_key))
+            }
             Action::Dependencies => Ok("Dependencies closed".into()),
             Action::BatchImport => {
                 let paths: Vec<_> = dialog
@@ -3208,6 +3435,7 @@ impl Editor {
                 ))
             }
             Action::Reimport(_) | Action::AddLod(_) | Action::ClearLods(_) => {
+                self.checkpoint_project()?;
                 let open = self.project.as_mut().ok_or("Open a project first.")?;
                 let mut candidate = open.snapshot(&self.scene)?;
                 let status = match dialog.action {
@@ -3310,6 +3538,11 @@ impl Editor {
                     self.saved = self.scene.clone();
                     self.project_dirty = false;
                 }
+                let draft = path.with_added_extension("draft");
+                if draft.exists() {
+                    fs::remove_file(draft).map_err(|e| e.to_string())?;
+                }
+                self.pending_draft = false;
                 self.hub.remember(path);
                 self.browser.refresh();
                 Ok(format!("Saved project {}", path.display()))
@@ -3324,6 +3557,10 @@ impl Editor {
                     self.replace_scene(scene, None);
                     Ok("New 2D scene".into())
                 }
+            }
+            Action::PrefabDemo => {
+                self.open_project(Project::prefab_workshop()?, None)?;
+                Ok("Opened Prefab Workshop".into())
             }
             Action::VaultDemo => {
                 self.open_project(Project::relay_vault()?, None)?;
@@ -3428,6 +3665,7 @@ impl Editor {
                 Ok(format!("Added scene {id}"))
             }
             Action::PrefabCreate => {
+                self.checkpoint_project()?;
                 let id = dialog.path.trim();
                 let index = self.selected.ok_or("Select an object first.")?;
                 let open = self.project.as_mut().ok_or("Open a project first.")?;

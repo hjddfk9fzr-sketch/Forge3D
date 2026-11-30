@@ -361,6 +361,11 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
             Action::New,
         ),
         (
+            "Prefab Workshop",
+            "Edit a base prefab and a linked variant across two scenes.",
+            Action::PrefabDemo,
+        ),
+        (
             "Afterlight",
             "2D platformer with sprites, tile collisions and two levels.",
             Action::PlatformerDemo,

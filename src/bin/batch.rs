@@ -55,6 +55,7 @@ fn run() -> Result<(), String> {
         (Some("package-editor"), [_, target, binary, destination]) => {
             jobs::package_editor(Path::new(binary), Path::new(destination), parse(target)?)
         }
+        (Some("prefab-demo"), [_,path])=>Project::prefab_workshop()?.save(Path::new(path),false),
         (Some("demo"), [_, path]) => {
             project::save(&Scene::rendering_demo(), Path::new(path), false)
         }
@@ -145,10 +146,17 @@ fn run() -> Result<(), String> {
                 "prefab" => ModelOwner::Prefab(text(id)?),
                 _ => return Err("Choose scene or prefab.".into()),
             };
+            for key in project.resource_paths(owner)? {println!("resource\t{key}");}
             for (asset, name) in project.dependencies(owner)? {
                 println!("{asset}\t{name}");
             }
             Ok(())
+        }
+        (Some("resource-reimport"), [_, path, key, replacement]) => {
+            let path=Path::new(path);
+            let mut project=Project::load(path)?;
+            project.reimport_resource(text(key)?,Path::new(replacement))?;
+            project.save(path,true)
         }
         (Some("project-uses"), [_, path, kind, id]) => {
             let project = Project::load(Path::new(path))?;
@@ -239,6 +247,8 @@ fn run() -> Result<(), String> {
   project-add PROJECT ID SCENE | project-ui PROJECT ID UI_JSON
   project-import PROJECT FILE... | project-assets PROJECT | project-uses PROJECT model|script ID
   project-model-lod PROJECT MODEL_ID DISTANCE FILE | project-model-lod-clear PROJECT MODEL_ID
+  prefab-demo PROJECT
+  resource-reimport PROJECT RESOURCE_KEY FILE
   project-deps PROJECT scene|prefab OWNER_ID
   project-reimport PROJECT model|script ID FILE
   project-models PROJECT | project-reimport PROJECT MODEL_ID MODEL_FILE

@@ -2,7 +2,13 @@
 
 Forge3D — игровой движок и редактор 2D- и 3D-сцен на Rust. В настольном редакторе можно собрать сцену, настроить физику и игровую логику, проверить игру в Play и экспортировать её в самостоятельный Cargo-проект с исходниками рантайма.
 
-## Что нового в 1.9.0
+## Что нового в 2.0.0
+
+В **Templates → Prefab Workshop** есть две сцены, базовый префаб маяка и его вариант. Выберите маяк в сцене `assembly`, измените свойство и нажмите **Apply to prefab**. Переключитесь на `gallery` в Hierarchy и проверьте, как вариант унаследовал изменение и сохранил собственный масштаб. Для добавления или удаления дочерних объектов в Inspector есть **Apply child hierarchy to prefab** и **Revert child hierarchy**.
+
+В **Assets → Dependencies** можно выбрать ресурс, указать файл замены и запустить **Validate and reimport**. При ошибке проект сохраняет предыдущие данные. Операции с библиотекой можно отменить через **Project → Undo project edit**. Каждые 30 секунд редактор сохраняет изменения открытого именованного проекта в соседний файл `.draft`. Для восстановления выберите **Project → Recover autosaved project**, затем сохраните проект. В Hierarchy фильтр по имени позволяет показать или скрыть сразу все совпадения.
+
+## Визуальная логика с 1.9.0
 
 Редактор получил эмблему с четырьмя F. В **Tools → Visual Logic…** можно настроить событие, условия и действия, а в Play — увидеть сработавшие правила и значения переменных. Откройте **Templates → Relay Vault**, соберите энергоячейку и нажмите E у ворот. В этом примере правила управляют дверью, HUD, паузой и сохранением. [Руководство по визуальной логике](docs/gameplay.md#визуальная-логика)
 
@@ -20,14 +26,14 @@ Forge3D — игровой движок и редактор 2D- и 3D-сцен �
 
 У игры может быть собственный Cargo-пакет. Сохраните проект, выберите **Project → Initialize Rust game…** и откройте **Inspector → Gameplay components → Add Component → project.spin**. Пакет `game-code` объявляет поля компонента и его систему. Редактор читает схему из собранной игры, а **Play** запускает её в отдельном окне. Экспорт включает тот же пакет. [Скачать пример Rust-Starter](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.6.0/Rust-Starter.zip) · [Руководство по Rust-проектам](docs/gameplay.md#rust-проект-игры)
 
-## Скачать Forge3D 1.9.0
+## Скачать Forge3D 2.0.0
 
-| Платформа | Редактор Forge3D | Игра Relay Vault |
+| Платформа | Редактор Forge3D | Игра Relay Vault 1.9 |
 | --- | --- | --- |
-| Windows x64 | [Forge3D.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Forge3D-1.9.0-Windows-x64.zip) | [Relay Vault.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault-1.9.0-Windows-x64.zip) |
-| macOS · Apple Silicon | [Forge3D.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Forge3D-1.9.0-macOS-arm64.zip) | [Relay Vault.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault-1.9.0-macOS-arm64.zip) |
+| Windows x64 | [Forge3D.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v2.0.0/Forge3D-2.0.0-Windows-x64.zip) | [Relay Vault.exe · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault-1.9.0-Windows-x64.zip) |
+| macOS · Apple Silicon | [Forge3D.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v2.0.0/Forge3D-2.0.0-macOS-arm64.zip) | [Relay Vault.app · ZIP](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault-1.9.0-macOS-arm64.zip) |
 
-Распакуйте ZIP и откройте EXE или приложение. Mac-сборки имеют ad-hoc подпись без нотарификации Apple. Для запуска Rust не нужен. [Редактируемый проект Relay Vault](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault.forge-project.json) · [Описание релиза](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v1.9.0)
+Распакуйте ZIP и откройте EXE или приложение. Mac-сборки имеют ad-hoc подпись без нотарификации Apple. Для запуска Rust не нужен. [Редактируемый проект Relay Vault](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v1.9.0/Relay-Vault.forge-project.json) · [Пример Prefab Workshop](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/download/v2.0.0/Prefab-Workshop.forge-project.json) · [Описание релиза 2.0](https://github.com/hjddfk9fzr-sketch/Forge3D/releases/tag/v2.0.0)
 
 ## Первый проект · измените маршрут Cloud Relay
 

@@ -140,10 +140,16 @@ fn author_component_is_discoverable_and_runs_with_the_exported_player() {
         .unwrap();
     let game = Project::load(&file).unwrap().game(None).unwrap();
     let directory = export::initialize_rust(&game, &file).unwrap();
+    let manifest = directory.join("game-code/Cargo.toml");
+    let old = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace(&format!("={}", env!("CARGO_PKG_VERSION")), "=1.9.0");
+    std::fs::write(&manifest, &old).unwrap();
     let code = directory.join("game-code/src/lib.rs");
     let original = std::fs::read_to_string(&code).unwrap();
     let game = Project::load(&file).unwrap().game(None).unwrap();
     let player = author::compile(&game, true).unwrap();
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), old);
     player.check().unwrap();
     let schema = player
         .schemas

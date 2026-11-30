@@ -2,6 +2,7 @@ mod afterlight;
 mod cloud_relay;
 mod linked;
 mod relay_vault;
+mod resources;
 mod signal_foundry;
 use crate::gameplay::slot;
 use crate::{
@@ -32,7 +33,7 @@ impl std::fmt::Display for SharedAsset {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelOwner<'a> {
     Scene(&'a str),
     Prefab(&'a str),
@@ -316,6 +317,38 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
         Ok(project)
     }
 
+    pub fn prefab_workshop() -> Result<Self, String> {
+        let mut assembly = Scene::empty();
+        assembly.title = "Prefab Workshop".into();
+        let mut pedestal = Object::new("Pedestal", Shape::Cube);
+        pedestal.scale = [1.4, 0.4, 1.4];
+        let base = assembly.add_object(pedestal)?;
+        let mut beacon = Object::new("Beacon", Shape::Sphere);
+        beacon.parent = Some(base);
+        beacon.position = [0., 1.5, 0.];
+        assembly.add_object(beacon)?;
+        let mut project = Self::new("assembly", &assembly)?;
+        project.create_prefab("beacon", &assembly, base)?;
+        project.link_source("beacon", &mut assembly)?;
+        project.update_scene("assembly", &assembly)?;
+        let mut gallery = Scene::empty();
+        gallery.title = "Variant gallery".into();
+        let root = project.instantiate("beacon", &mut gallery, None)?;
+        gallery.objects[0].scale = [0.8, 0.8, 0.8];
+        project.create_prefab("tall-beacon", &gallery, root)?;
+        project.link_source("tall-beacon", &mut gallery)?;
+        project.add_scene("gallery", &gallery)?;
+        project.instantiate("tall-beacon", &mut assembly, None)?;
+        let index = assembly
+            .objects
+            .iter()
+            .position(|o| o.parent.is_none() && o.id != base)
+            .ok_or("Missing variant.")?;
+        assembly.objects[index].position[0] = 3.;
+        project.update_scene("assembly", &assembly)?;
+        Ok(project)
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = fs::read(path).map_err(|error| error.to_string())?;
         let mut project: Self =
@@ -333,6 +366,28 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
         project::publish_scene(path, overwrite, |file| {
             serde_json::to_writer(file, self).map_err(|error| error.to_string())
         })
+    }
+
+    fn validate_prefab_graph(&self) -> Result<(), String> {
+        let mut resolved = std::collections::BTreeSet::new();
+        while resolved.len() < self.prefabs.len() {
+            let count = resolved.len();
+            for (id, stored) in &self.prefabs {
+                if stored
+                    .scene
+                    .objects
+                    .iter()
+                    .filter_map(|o| o.prefab.as_ref())
+                    .all(|l| resolved.contains(&l.name))
+                {
+                    resolved.insert(id.clone());
+                }
+            }
+            if count == resolved.len() {
+                return Err("Cyclic or missing nested prefab dependency.".into());
+            }
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -393,6 +448,7 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
         if !missing.is_empty() {
             return Err(missing.join("\n"));
         }
+        self.validate_prefab_graph()?;
         for (id, scene) in self.scenes.iter().chain(&self.prefabs) {
             check_id(id)?;
             self.expand(scene)?;
@@ -459,6 +515,59 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
         assets.sort_by_key(|(asset, _)| *asset);
         assets.dedup();
         Ok(assets)
+    }
+
+    pub fn resource_paths(&self, owner: ModelOwner<'_>) -> Result<Vec<String>, String> {
+        let (kind, id, stored) = match owner {
+            ModelOwner::Scene(id) => ("scene", id, self.scenes.get(id)),
+            ModelOwner::Prefab(id) => ("prefab", id, self.prefabs.get(id)),
+        };
+        let stored = stored.ok_or_else(|| format!("Unknown {kind} '{id}'."))?;
+        let mut paths = std::collections::BTreeSet::new();
+        for node in &stored.scene.objects {
+            if let Some(link) = &node.prefab {
+                paths.insert(format!("prefab/{}", link.name));
+            }
+            if node.surface.is_some() {
+                paths.insert(format!("{kind}/{id}/object/{}/material", node.id));
+            }
+        }
+        for script in &stored.scripts {
+            paths.insert(format!("script/{script}"));
+        }
+        for action in stored.scene.logic.rules.iter().flat_map(|r| &r.actions) {
+            if let crate::visual_logic::Action::Scene { id } = action {
+                paths.insert(format!("scene/{id}"));
+            }
+        }
+        if let Some(canvas) = &stored.scene.canvas2d {
+            for atlas in canvas.atlases.keys() {
+                paths.insert(format!("{kind}/{id}/atlas/{atlas}"));
+            }
+        }
+        for sound in stored.scene.presentation.sounds.keys() {
+            paths.insert(format!("{kind}/{id}/audio/{sound}"));
+        }
+        for model in &stored.models {
+            paths.insert(format!("model/{model}"));
+            for level in 0..=self.models[model].lods.len() {
+                for (index, part) in self.models[model].parts_at(level).iter().enumerate() {
+                    let material = format!("model/{model}/lod/{level}/part/{index}/material");
+                    for (channel, present) in [
+                        ("color", part.texture.is_some()),
+                        ("normal", part.normal_map.is_some()),
+                        ("metallic-roughness", part.metallic_roughness.is_some()),
+                        ("emissive", part.emissive_texture.is_some()),
+                    ] {
+                        if present {
+                            paths.insert(format!("{material}/{channel}"));
+                        }
+                    }
+                    paths.insert(material);
+                }
+            }
+        }
+        Ok(paths.into_iter().collect())
     }
 
     pub fn asset_usages(&self, asset: SharedAsset) -> Vec<ModelUsage<'_>> {
@@ -717,7 +826,13 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
         let mut indices = BTreeMap::new();
         for (index, _, _) in scene.object_order() {
             let mut object = scene.objects[index].clone();
-            object.prefab = None;
+            if let Some(link) = &mut object.prefab {
+                link.overrides.extend(
+                    self.overrides(scene, object.id)?
+                        .into_iter()
+                        .map(|field| field.path),
+                );
+            }
             if object.id == root {
                 object.parent = None;
             } else if let Some(parent) = object.parent.and_then(|parent| indices.get(&parent)) {
@@ -927,12 +1042,38 @@ fn resolve<T: Clone>(assets: &BTreeMap<AssetId, T>, ids: &[AssetId]) -> Result<V
 
 /// Keeps the working scene separate from the stored scenes so editor undo
 /// remains local. A switch or snapshot commits the working scene first.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OpenProject {
     pub project: Project,
     pub active: String,
 }
 
 impl OpenProject {
+    pub fn save_draft(&self, scene: &Scene, path: &Path) -> Result<(), String> {
+        let project = self.snapshot(scene)?;
+        project.validate()?;
+        project::publish_scene(path, true, |f| {
+            serde_json::to_writer(
+                f,
+                &Self {
+                    project,
+                    active: self.active.clone(),
+                },
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn load_draft(path: &Path, original: &Path) -> Result<Self, String> {
+        let mut open: Self =
+            serde_json::from_reader(fs::File::open(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        open.project.validate()?;
+        open.project.scene(&open.active)?;
+        open.project.file = Some(original.canonicalize().map_err(|e| e.to_string())?);
+        Ok(open)
+    }
+
     pub fn open(project: Project) -> Self {
         let active = project.start().to_owned();
         Self { project, active }

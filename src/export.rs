@@ -93,6 +93,15 @@ fn write_game(
         let code=directory.join("game-code");
         if let Some(source)=rust_source.as_deref().filter(|_|!sample) {
             copy_author_code(source,&code)?;
+            // Upgrade the pins produced by our older templates in the exported copy only.
+            let manifest=code.join("Cargo.toml");
+            let mut text=fs::read_to_string(&manifest)?;
+            for generation in ["1.6.0","1.7.0","1.8.0","1.9.0"] {
+                let old=format!("forge-api = {{ version = \"={generation}\", path = \"../engine\" }}");
+                let new=format!("forge-api = {{ version = \"={}\", path = \"../engine\" }}",env!("CARGO_PKG_VERSION"));
+                text=text.lines().map(|line| if line.trim()==old {new.as_str()}else{line}).collect::<Vec<_>>().join("\n")+"\n";
+            }
+            fs::write(manifest,text)?;
         } else {
             fs::create_dir_all(code.join("src"))?;
             fs::write(code.join("Cargo.toml"),format!("[package]\nname = \"game-code\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nforge-api = {{ version = \"={}\", path = \"../engine\" }}\n",env!("CARGO_PKG_VERSION")))?;

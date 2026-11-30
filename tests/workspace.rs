@@ -368,3 +368,126 @@ fn grid_import_and_reimport_share_geometry_and_preserve_the_saved_project_on_err
     }
     GamePlayback::new(game).unwrap();
 }
+
+#[test]
+fn nested_variant_inherits_edits_and_survives_project_recovery() {
+    use forge3d::workspace::OpenProject;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("assembly.forge-project.json");
+    let draft = file.with_added_extension("draft");
+    let mut author = Scene::empty();
+    let base = author.add_object(Object::new("Lamp", Shape::Cube)).unwrap();
+    let mut project = Project::new("author", &author).unwrap();
+    project.create_prefab("lamp", &author, base).unwrap();
+    project.link_source("lamp", &mut author).unwrap();
+    let mut room = Scene::empty();
+    let assembly = room.add_object(Object::new("Room", Shape::Cube)).unwrap();
+    let lamp = project
+        .instantiate("lamp", &mut room, Some(assembly))
+        .unwrap();
+    let i = room.object_index(lamp).unwrap();
+    room.objects[i].speed = 23.;
+    project.create_prefab("room", &room, assembly).unwrap();
+    let mut level = Scene::empty();
+    project.instantiate("room", &mut level, None).unwrap();
+    project.add_scene("level", &level).unwrap();
+    let i = author.object_index(base).unwrap();
+    author.objects[i].visible = false;
+    project
+        .apply_property("author", &author, base, &["visible".into()])
+        .unwrap();
+    let mut sign = Object::new("Sign", Shape::Cube);
+    sign.parent = Some(base);
+    author.add_object(sign).unwrap();
+    project.apply_children("author", &author, base).unwrap();
+    let level = project.scene("level").unwrap();
+    let lamp = level.objects.iter().find(|o| o.name == "Lamp").unwrap();
+    assert!(!lamp.visible);
+    assert_eq!(lamp.speed, 23.);
+    assert!(level
+        .objects
+        .iter()
+        .any(|o| o.name == "Sign" && o.parent == Some(lamp.id)));
+    project.save(&file, false).unwrap();
+    let mut open = OpenProject::open(project);
+    open.active = "level".into();
+    let mut edit = level.clone();
+    edit.title = "Recovered level".into();
+    open.save_draft(&edit, &draft).unwrap();
+    let recovered = OpenProject::load_draft(&draft, &file).unwrap();
+    assert_eq!(recovered.active, "level");
+    assert_eq!(
+        recovered.project.game(None).unwrap().scenes["level"].title,
+        "Recovered level"
+    );
+    assert_eq!(
+        Project::load(&file).unwrap().scene("level").unwrap().title,
+        level.title
+    );
+    let mut edit = recovered.project.scene("level").unwrap();
+    let parent = lamp.id;
+    let sign = edit.objects.iter().find(|o| o.name == "Sign").unwrap().id;
+    edit.delete_object(sign, true).unwrap();
+    recovered
+        .project
+        .revert_children(&mut edit, parent)
+        .unwrap();
+    assert!(edit
+        .objects
+        .iter()
+        .any(|o| o.name == "Sign" && o.parent == Some(parent)));
+}
+
+#[test]
+fn resource_key_reimport_rejects_invalid_audio_atomically() {
+    use forge3d::workspace::ModelOwner;
+    let mut project = Project::relay_vault().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let scene = project.scene(project.start()).unwrap();
+    let (cue, bytes) = scene.presentation.sounds.iter().next().unwrap();
+    let key = format!("scene/{}/audio/{cue}", project.start());
+    assert!(project
+        .resource_paths(ModelOwner::Scene(project.start()))
+        .unwrap()
+        .contains(&key));
+    let path = dir.path().join("effect.wav");
+    fs::write(&path, bytes).unwrap();
+    project.reimport_resource(&key, &path).unwrap();
+    let saved = serde_json::to_vec(&project).unwrap();
+    fs::write(&path, b"bad wave").unwrap();
+    assert!(project.reimport_resource(&key, &path).is_err());
+    assert_eq!(serde_json::to_vec(&project).unwrap(), saved);
+}
+
+#[test]
+fn publishing_a_prefab_child_removal_reaches_variant_instances() {
+    let mut project = Project::prefab_workshop().unwrap();
+    let mut assembly = project.scene("assembly").unwrap();
+    let base = assembly
+        .objects
+        .iter()
+        .find(|o| o.parent.is_none() && o.prefab.as_ref().is_some_and(|l| l.name == "beacon"))
+        .unwrap()
+        .id;
+    let child = assembly
+        .objects
+        .iter()
+        .find(|o| o.parent == Some(base))
+        .unwrap()
+        .id;
+    assembly.delete_object(child, true).unwrap();
+    project.apply_children("assembly", &assembly, base).unwrap();
+    assert!(project
+        .scene("gallery")
+        .unwrap()
+        .objects
+        .iter()
+        .all(|o| o.name != "Beacon"));
+    let mut assembly = project.scene("assembly").unwrap();
+    project
+        .instantiate("tall-beacon", &mut assembly, Some(base))
+        .unwrap();
+    let previous = serde_json::to_vec(&project).unwrap();
+    assert!(project.apply_children("assembly", &assembly, base).is_err());
+    assert_eq!(serde_json::to_vec(&project).unwrap(), previous);
+}
