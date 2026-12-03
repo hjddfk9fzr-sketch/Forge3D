@@ -74,6 +74,9 @@ pub(crate) struct Scripts {
 }
 
 pub(crate) enum Effect {
+    Travel(String, String),
+    Preload(String),
+    Unload(String),
     Scene(String),
     Save(String),
     Resume,

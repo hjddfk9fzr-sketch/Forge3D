@@ -244,3 +244,94 @@ fn batch_logic_test_runs_relay_vault_and_identifies_failed_step() {
     assert!(String::from_utf8_lossy(&result.stderr)
         .contains("step 2 in scene 'vault': expected scene 'missing'"));
 }
+
+#[test]
+fn debugger_steps_eligible_rules_once_and_keeps_scene_time_frozen() {
+    let mut scene = Scene::empty();
+    scene.logic.variables.insert("n".into(), Value::Integer(0));
+    for id in ["first", "second", "third"] {
+        scene.logic.rules.push(Rule {
+            id: id.into(),
+            event: Event::Start,
+            conditions: vec![],
+            actions: vec![Action::Add {
+                variable: "n".into(),
+                amount: 1,
+            }],
+        });
+    }
+    let mut play = GamePlayback::new(Game::single(scene)).unwrap();
+    play.breakpoint("main", "second", true);
+    play.tick(Vec2::ZERO, STEP);
+    assert_eq!(play.stopped_rule(), Some("second"));
+    assert_eq!(play.variables()["n"], Value::Integer(1));
+    play.tick(Vec2::ZERO, STEP);
+    assert_eq!(play.variables()["n"], Value::Integer(1));
+    play.request_resume(true);
+    play.tick(Vec2::ZERO, STEP);
+    assert_eq!(play.stopped_rule(), Some("third"));
+    assert_eq!(play.variables()["n"], Value::Integer(2));
+    play.request_resume(false);
+    play.tick(Vec2::ZERO, STEP);
+    assert_eq!(play.stopped_rule(), None);
+    play.tick(Vec2::ZERO, STEP);
+    assert_eq!(play.variables()["n"], Value::Integer(3));
+}
+
+#[test]
+fn transit_round_trip_recreates_scene_objects_and_keeps_session_state() {
+    let project = Project::transit().unwrap();
+    let mut play = GamePlayback::new(project.game(None).unwrap()).unwrap();
+    forge3d::logic_test::run(
+        GamePlayback::new(project.game(None).unwrap()).unwrap(),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/transit.logic.json"),
+    )
+    .unwrap();
+    play.breakpoint("station", "departure", true);
+    play.ui_action("depart").unwrap();
+    play.tick(Vec2::ZERO, STEP);
+    assert_eq!(play.stopped_rule(), Some("departure"));
+    play.request_resume(false);
+    assert!(play.tick(Vec2::ZERO, STEP));
+    assert_eq!(play.current(), "loading");
+    assert_eq!(play.variables()["trips"], Value::Integer(1));
+    assert!(play.take_script_errors().is_empty());
+}
+
+#[test]
+fn unloading_a_prefetch_allows_retry_and_subgraphs_cannot_recurse() {
+    let mut game = Project::transit().unwrap().game(None).unwrap();
+    let station = game.scenes.get_mut("station").unwrap();
+    let actions = &mut station.logic.rules[0].actions;
+    actions.extend([
+        Action::Preload {
+            id: "station".into(),
+        },
+        Action::Unload {
+            id: "observatory".into(),
+        },
+        Action::Preload {
+            id: "observatory".into(),
+        },
+    ]);
+    let play = GamePlayback::new(game.clone()).unwrap();
+    forge3d::logic_test::run(
+        play,
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/transit.logic.json"),
+    )
+    .unwrap();
+    let station = game.scenes.get_mut("station").unwrap();
+    let subgraph = station
+        .logic
+        .rules
+        .iter_mut()
+        .find(|r| r.event == Event::Subgraph)
+        .unwrap();
+    subgraph.actions.push(Action::Call {
+        id: subgraph.id.clone(),
+    });
+    assert!(GamePlayback::new(game)
+        .err()
+        .unwrap()
+        .contains("count-trip"));
+}

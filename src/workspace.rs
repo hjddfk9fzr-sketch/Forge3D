@@ -2,6 +2,7 @@ mod afterlight;
 mod cloud_relay;
 mod linked;
 mod relay_vault;
+mod transit;
 mod resources;
 mod signal_foundry;
 use crate::gameplay::slot;
@@ -317,6 +318,8 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
         Ok(project)
     }
 
+    pub fn transit() -> Result<Self,String> { transit::project() }
+
     pub fn prefab_workshop() -> Result<Self, String> {
         let mut assembly = Scene::empty();
         assembly.title = "Prefab Workshop".into();
@@ -536,8 +539,11 @@ fn on_ui(object, event) { object.next_scene = "menu"; object }"#
             paths.insert(format!("script/{script}"));
         }
         for action in stored.scene.logic.rules.iter().flat_map(|r| &r.actions) {
-            if let crate::visual_logic::Action::Scene { id } = action {
-                paths.insert(format!("scene/{id}"));
+            use crate::visual_logic::Action;
+            match action {
+                Action::Scene { id } | Action::Preload { id } | Action::Unload { id } => { paths.insert(format!("scene/{id}")); }
+                Action::Travel { id, loading } => { paths.insert(format!("scene/{id}")); paths.insert(format!("scene/{loading}")); }
+                _ => {}
             }
         }
         if let Some(canvas) = &stored.scene.canvas2d {

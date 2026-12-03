@@ -1622,6 +1622,8 @@ pub struct Playback {
 }
 
 impl Playback {
+    pub(crate) fn into_scene(self) -> Scene { self.scene }
+
     pub fn new(mut scene: Scene) -> Result<Self, String> {
         scene.assign_ids()?;
         scene.validate_objects()?;

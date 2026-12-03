@@ -32,3 +32,4 @@ pub mod navigation;
 pub mod animation_graph;
 
 pub mod visual_logic;
+pub mod logic_test;

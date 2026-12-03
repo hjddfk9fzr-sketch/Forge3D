@@ -360,6 +360,7 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
             "Perspective camera and an empty scene.",
             Action::New,
         ),
+        ("Transit", "Debug visual rules and travel between stations.", Action::TransitDemo),
         (
             "Prefab Workshop",
             "Edit a base prefab and a linked variant across two scenes.",

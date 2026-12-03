@@ -36,6 +36,7 @@ impl std::fmt::Display for Value {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
+    Subgraph,
     Start,
     Key {
         key: controls::Key,
@@ -70,6 +71,22 @@ pub struct Condition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
+    Call {
+        id: String,
+    },
+    Travel {
+        id: String,
+        loading: String,
+    },
+    Preload {
+        id: String,
+    },
+    Unload {
+        id: String,
+    },
+    Despawn {
+        object: u64,
+    },
     Set {
         variable: String,
         value: Value,
@@ -197,6 +214,18 @@ impl Graph {
                 _ => true,
             };
             let valid_actions = rule.actions.iter().all(|action| match action {
+                Action::Call { id } => {
+                    !matches!(rule.event, Event::Subgraph)
+                        && self
+                            .rules
+                            .iter()
+                            .any(|r| r.id == *id && r.event == Event::Subgraph)
+                }
+                Action::Despawn { object: id } => object(*id).is_some(),
+                Action::Preload { id } | Action::Unload { id } => valid_id(id),
+                Action::Travel { id, loading } => {
+                    valid_id(id) && valid_id(loading) && id != loading
+                }
                 Action::Set {
                     variable: id,
                     value,
@@ -284,13 +313,8 @@ impl Session {
         self.trace.clear();
     }
 
-    pub fn evaluate(
-        &mut self,
-        scene: &Scene,
-        frame: Frame<'_>,
-        systems: &crate::gameplay::Systems,
-    ) -> Result<ResultNodes, String> {
-        let mut output = ResultNodes::default();
+    pub fn candidates(&mut self, scene: &Scene, frame: Frame<'_>) -> Vec<usize> {
+        let mut candidates = Vec::new();
         let start = !self.started;
         let before = self.elapsed;
         self.started = true;
@@ -298,10 +322,10 @@ impl Session {
             self.elapsed += frame.dt;
         }
         let buttons = std::mem::take(&mut self.buttons);
-        let mut trace = Vec::new();
-        for rule in &scene.logic.rules {
+        for (index, rule) in scene.logic.rules.iter().enumerate() {
             let matches = match &rule.event {
                 Event::Start => start,
+                Event::Subgraph => false,
                 Event::Key { key } => frame.input.pressed.contains(key),
                 Event::Input { action } => scene.bindings.pressed(*action, frame.input),
                 Event::Ui { button } => buttons.contains(button),
@@ -327,58 +351,78 @@ impl Session {
                             || (event.b == *object && other.is_none_or(|id| event.a == id)))
                 }),
             };
-            if !matches
-                || !rule
-                    .conditions
-                    .iter()
-                    .all(|c| self.variables.get(&c.variable) == Some(&c.equals))
-            {
-                continue;
+            if matches {
+                candidates.push(index);
             }
-            for action in &rule.actions {
-                match action {
-                    Action::Set { variable, value } => {
-                        self.variables.insert(variable.clone(), value.clone());
+        }
+        candidates
+    }
+
+    pub fn eligible(&self, rule: &Rule) -> bool {
+        rule.conditions
+            .iter()
+            .all(|c| self.variables.get(&c.variable) == Some(&c.equals))
+    }
+
+    pub fn execute(
+        &mut self,
+        rule: &Rule,
+        scene: &Scene,
+        systems: &crate::gameplay::Systems,
+        output: &mut ResultNodes,
+    ) -> Result<(), String> {
+        for action in &rule.actions {
+            match action {
+                Action::Call { id } => {
+                    let sub = scene
+                        .logic
+                        .rules
+                        .iter()
+                        .find(|r| &r.id == id && r.event == Event::Subgraph)
+                        .ok_or_else(|| format!("Unknown subgraph '{id}'."))?;
+                    if self.eligible(sub) {
+                        self.execute(sub, scene, systems, output)?;
                     }
-                    Action::Add { variable, amount } => {
-                        if let Some(Value::Integer(value)) = self.variables.get_mut(variable) {
-                            *value = value.saturating_add(*amount);
-                        }
-                    }
-                    Action::Visible { object, visible } => {
-                        output.commands.push(Command::SetVisible {
-                            id: *object,
-                            visible: *visible,
-                        })
-                    }
-                    Action::Position { object, xyz } => {
-                        output.commands.push(Command::SetPosition {
-                            id: *object,
-                            position: *xyz,
-                        })
-                    }
-                    Action::Animation { object, clip } => {
-                        output.commands.push(Command::PlayAnimation {
-                            id: *object,
-                            clip: clip.clone(),
-                        })
-                    }
-                    Action::Sound { cue } => output.effects.push(Effect::Sound(cue.clone())),
-                    Action::Scene { id } => output.effects.push(Effect::Scene(id.clone())),
-                    Action::Pause { paused } => self.paused = *paused,
-                    Action::Save => output.save = true,
-                    Action::Rust {
-                        name,
-                        object,
-                        value,
-                    } => systems.run_action(name, scene, *object, value, &mut output.commands)?,
                 }
+                Action::Preload { id } => output.effects.push(Effect::Preload(id.clone())),
+                Action::Unload { id } => output.effects.push(Effect::Unload(id.clone())),
+                Action::Travel { id, loading } => output
+                    .effects
+                    .push(Effect::Travel(id.clone(), loading.clone())),
+                Action::Despawn { object } => output.commands.push(Command::Despawn(*object)),
+                Action::Set { variable, value } => {
+                    self.variables.insert(variable.clone(), value.clone());
+                }
+                Action::Add { variable, amount } => {
+                    if let Some(Value::Integer(value)) = self.variables.get_mut(variable) {
+                        *value = value.saturating_add(*amount);
+                    }
+                }
+                Action::Visible { object, visible } => output.commands.push(Command::SetVisible {
+                    id: *object,
+                    visible: *visible,
+                }),
+                Action::Position { object, xyz } => output.commands.push(Command::SetPosition {
+                    id: *object,
+                    position: *xyz,
+                }),
+                Action::Animation { object, clip } => {
+                    output.commands.push(Command::PlayAnimation {
+                        id: *object,
+                        clip: clip.clone(),
+                    })
+                }
+                Action::Sound { cue } => output.effects.push(Effect::Sound(cue.clone())),
+                Action::Scene { id } => output.effects.push(Effect::Scene(id.clone())),
+                Action::Pause { paused } => self.paused = *paused,
+                Action::Save => output.save = true,
+                Action::Rust {
+                    name,
+                    object,
+                    value,
+                } => systems.run_action(name, scene, *object, value, &mut output.commands)?,
             }
-            trace.push(rule.id.clone());
         }
-        if !trace.is_empty() {
-            self.trace = trace;
-        }
-        Ok(output)
+        Ok(())
     }
 }

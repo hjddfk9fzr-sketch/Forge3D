@@ -1,6 +1,3 @@
-#[path = "support/logic_test.rs"]
-mod logic_test;
-
 use forge3d::{
     compatibility, export,
     game::Game,
@@ -46,7 +43,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         (Some("logic-test"), [_, source, scenario]) => {
-            logic_test::run(load_game(Path::new(source))?, Path::new(scenario))
+            forge3d::logic_test::run(forge3d::game::GamePlayback::new(load_game(Path::new(source))?)?, Path::new(scenario))
         }
         (Some("validate"), [_, path]) => {
             let game = load_game(Path::new(path))?;
@@ -93,6 +90,7 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
+        (Some("transit-demo"), [_, path]) => Project::transit()?.save(Path::new(path), false),
         (Some("vault-demo"), [_, path]) => Project::relay_vault()?.save(Path::new(path), false),
         (Some("foundry-demo"), [_, path]) => {
             Project::signal_foundry()?.save(Path::new(path), false)
@@ -248,6 +246,7 @@ fn run() -> Result<(), String> {
         }
         _ => Err("Usage: forge3d-batch COMMAND
   --version | info | validate SCENE_OR_PROJECT
+  transit-demo PROJECT
   logic-test SCENE_OR_PROJECT SCENARIO.json
   demo SCENE | migrate INPUT OUTPUT
   campaign-demo PROJECT | project-demo PROJECT | project-new SCENE PROJECT

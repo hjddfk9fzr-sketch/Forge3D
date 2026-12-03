@@ -9,10 +9,12 @@ use forge3d::{
 pub struct Designer {
     selected: usize,
     new_variable: String,
+    search: String,
+    breaks: std::collections::BTreeSet<(String, String)>,
 }
 
 impl Designer {
-    pub fn edit(&mut self, ui: &mut Ui, scene: &mut Scene) {
+    pub fn edit(&mut self, ui: &mut Ui, scene: &mut Scene, scene_id: &str) {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(scene.logic.rules.len() < 128, egui::Button::new("Add rule"))
@@ -50,6 +52,9 @@ impl Designer {
                         return;
                     };
                     ui.text_edit_singleline(&mut rule.id);
+                    if rule.event != Event::Subgraph {
+                        self.breakpoint_toggle(ui, scene_id, &rule.id);
+                    }
                     group(ui, "Event", Color32::from_rgb(50, 85, 119), |ui| {
                         event_editor(ui, &mut rule.event, objects, default_object)
                     });
@@ -168,13 +173,61 @@ impl Designer {
         }
         ui.separator();
         ui.strong("Rules");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text("Find references by ID or value"),
+        );
+        let query = self.search.trim().to_lowercase();
         for (i, rule) in graph.rules.iter().enumerate() {
-            ui.selectable_value(&mut self.selected, i, &rule.id);
+            if query.is_empty()
+                || serde_json::to_string(rule)
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&query)
+            {
+                ui.selectable_value(&mut self.selected, i, &rule.id);
+            }
         }
     }
 
-    pub fn live(ui: &mut Ui, play: &forge3d::game::GamePlayback) {
-        ui.label(if play.logic_paused() {
+    fn breakpoint_toggle(&mut self, ui: &mut Ui, scene: &str, rule: &str) -> Option<bool> {
+        let key = (scene.to_owned(), rule.to_owned());
+        let mut enabled = self.breaks.contains(&key);
+        if ui.checkbox(&mut enabled, "Breakpoint").changed() {
+            if enabled {
+                self.breaks.insert(key);
+            } else {
+                self.breaks.remove(&key);
+            }
+            Some(enabled)
+        } else {
+            None
+        }
+    }
+
+    pub fn attach(&self, play: &mut forge3d::game::GamePlayback) {
+        for (scene, rule) in &self.breaks {
+            play.breakpoint(scene, rule, true);
+        }
+    }
+
+    pub fn live(&mut self, ui: &mut Ui, play: &mut forge3d::game::GamePlayback) {
+        ui.heading(format!("Scene · {}", play.current()));
+        if let Some(rule) = play.stopped_rule() {
+            ui.label(format!("Stopped before {rule}"));
+            ui.horizontal(|ui| {
+                if ui.button("Step rule").clicked() {
+                    play.request_resume(true);
+                }
+                if ui.button("Continue").clicked() {
+                    play.request_resume(false);
+                }
+            });
+        }
+        let mut change = None;
+        ui.label(if play.stopped_rule().is_some() {
+            "Debugger paused"
+        } else if play.logic_paused() {
             "Game paused by visual logic"
         } else {
             "Game running · last activated rules are highlighted"
@@ -185,9 +238,39 @@ impl Designer {
             } else {
                 ui.visuals().weak_text_color()
             };
-            ui.colored_label(color, &rule.id);
+            ui.push_id(&rule.id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, &rule.id);
+                    if rule.event != Event::Subgraph {
+                        if let Some(enabled) = self.breakpoint_toggle(ui, play.current(), &rule.id)
+                        {
+                            change = Some((rule.id.clone(), enabled));
+                        }
+                    }
+                })
+            });
         }
         ui.separator();
+        if let Some((id, enabled)) = change {
+            play.breakpoint(&play.current().to_owned(), &id, enabled);
+        }
+        ui.collapsing("Live objects", |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(220.)
+                .show(ui, |ui| {
+                    for o in &play.scene().objects {
+                        ui.collapsing(format!("{} #{}", o.name, o.id), |ui| {
+                            ui.monospace(format!(
+                                "position {:?} · visible {}",
+                                o.position, o.visible
+                            ));
+                            for (name, component) in &o.components {
+                                ui.monospace(format!("{name}: {component:?}"));
+                            }
+                        });
+                    }
+                });
+        });
         for (name, value) in play.variables() {
             ui.monospace(format!("{name} = {value}"));
         }
@@ -320,8 +403,10 @@ fn event_editor(ui: &mut Ui, event: &mut Event, objects: &[Object], object: u64)
         "Timer",
         "UI button",
         "Animation marker",
+        "Reusable subgraph",
     ];
     let current = match event {
+        Event::Subgraph => 7,
         Event::Start => 0,
         Event::Key { .. } => 1,
         Event::Input { .. } => 2,
@@ -358,11 +443,12 @@ fn event_editor(ui: &mut Ui, event: &mut Event, objects: &[Object], object: u64)
                 object,
                 marker: String::new(),
             },
+            7 => Event::Subgraph,
             _ => Event::Start,
         };
     }
     match event {
-        Event::Start => {}
+        Event::Start | Event::Subgraph => {}
         Event::Key { key } => {
             egui::ComboBox::from_id_salt("key")
                 .selected_text(key.name())
@@ -418,6 +504,11 @@ fn action_editor(
         "Save game",
         "Switch scene",
         "Rust action",
+        "Call subgraph",
+        "Travel via loading scene",
+        "Despawn subtree",
+        "Preload scene",
+        "Unload preloaded scene",
     ];
     let current = match action {
         Action::Set { .. } => 0,
@@ -430,6 +521,11 @@ fn action_editor(
         Action::Save => 7,
         Action::Scene { .. } => 8,
         Action::Rust { .. } => 9,
+        Action::Call { .. } => 10,
+        Action::Travel { .. } => 11,
+        Action::Despawn { .. } => 12,
+        Action::Preload { .. } => 13,
+        Action::Unload { .. } => 14,
     };
     let mut choice = current;
     egui::ComboBox::from_id_salt("action")
@@ -464,6 +560,14 @@ fn action_editor(
             5 => Action::Sound { cue: String::new() },
             6 => Action::Pause { paused: true },
             8 => Action::Scene { id: String::new() },
+            10 => Action::Call { id: String::new() },
+            11 => Action::Travel {
+                id: String::new(),
+                loading: "loading".into(),
+            },
+            12 => Action::Despawn { object },
+            13 => Action::Preload { id: String::new() },
+            14 => Action::Unload { id: String::new() },
             9 => Action::Rust {
                 name: String::new(),
                 object,
@@ -499,7 +603,15 @@ fn action_editor(
         Action::Pause { paused } => {
             ui.checkbox(paused, "Paused");
         }
-        Action::Scene { id } => {
+        Action::Despawn { object } => object_picker(ui, "Object", object, objects),
+        Action::Call { id } => {
+            ui.add(egui::TextEdit::singleline(id).hint_text("Subgraph rule ID"));
+        }
+        Action::Travel { id, loading } => {
+            ui.add(egui::TextEdit::singleline(id).hint_text("Destination ID"));
+            ui.add(egui::TextEdit::singleline(loading).hint_text("Loading scene ID"));
+        }
+        Action::Scene { id } | Action::Preload { id } | Action::Unload { id } => {
             ui.add(egui::TextEdit::singleline(id).hint_text("Scene ID"));
         }
         Action::Rust {

@@ -14,6 +14,7 @@ fn run() -> Result<(), String> {
             println!("{}",serde_json::to_string(&schemas).map_err(|e|e.to_string())?);
             Ok(())
         }
+        [flag, path] if flag == "--logic-test" => forge_game::test_logic(std::path::Path::new(path)),
         [flag] if flag == "--preview" => forge_game::preview(),
         [flag] if flag == "--check-scene" => forge_game::check_scene(),
         [flag] if flag == "--window-smoke" => forge_game::launch(true),
@@ -21,6 +22,6 @@ fn run() -> Result<(), String> {
             let frames = frames.parse().map_err(|_| "Expected a number of benchmark frames.")?;
             forge_game::benchmark(frames, args.get(2).map(String::as_str))
         }
-        _ => Err("Usage: forge-game [--check-scene | --window-smoke | --benchmark FRAMES [SCENE_ID]]".into()),
+        _ => Err("Usage: forge-game [--logic-test SCENARIO.json | --check-scene | --window-smoke | --benchmark FRAMES [SCENE_ID]]".into()),
     }
 }

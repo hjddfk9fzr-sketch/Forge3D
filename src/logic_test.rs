@@ -1,6 +1,6 @@
-use forge3d::{
+use crate::{
     controls::{InputControls, Key},
-    game::{Game, GamePlayback},
+    game::GamePlayback,
     visual_logic::Value,
 };
 use macroquad::prelude::Vec2;
@@ -19,6 +19,9 @@ enum Step {
         key: Key,
     },
     Button {
+        id: String,
+    },
+    WaitScene {
         id: String,
     },
     ExpectScene {
@@ -65,6 +68,16 @@ impl Step {
                 play.ui_action(&id)?;
                 tick(play, Vec2::ZERO, &InputControls::default())?;
             }
+            Self::WaitScene { id } => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while play.current() != id {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!("timed out waiting for scene '{id}'"));
+                    }
+                    tick(play, Vec2::ZERO, &InputControls::default())?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
             Self::ExpectScene { id } if play.current() != id => {
                 return Err(format!("expected scene '{id}', got '{}'", play.current()));
             }
@@ -81,7 +94,7 @@ impl Step {
     }
 }
 
-pub fn run(game: Game, path: &Path) -> Result<(), String> {
+pub fn run(mut play: GamePlayback, path: &Path) -> Result<(), String> {
     let source = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let steps: Vec<Step> =
         serde_json::from_slice(&source).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -89,7 +102,6 @@ pub fn run(game: Game, path: &Path) -> Result<(), String> {
     if count == 0 {
         return Err("Scenario has no steps.".into());
     }
-    let mut play = GamePlayback::new(game)?;
     for (i, step) in steps.into_iter().enumerate() {
         step.execute(&mut play).map_err(|e| {
             format!(

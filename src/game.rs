@@ -7,7 +7,8 @@ use crate::{
 };
 use macroquad::prelude::Vec2;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{mpsc, Arc};
 
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -93,7 +94,14 @@ impl Game {
                 variables.insert(key.clone(), value.clone());
             }
             for action in scene.logic.rules.iter().flat_map(|rule| &rule.actions) {
-                if let crate::visual_logic::Action::Scene { id: target } = action {
+                use crate::visual_logic::Action;
+                for target in match action {
+                    Action::Scene { id } | Action::Preload { id } | Action::Unload { id } => {
+                        vec![id]
+                    }
+                    Action::Travel { id, loading } => vec![id, loading],
+                    _ => vec![],
+                } {
                     if !self.scenes.contains_key(target) {
                         return Err(format!(
                             "{id}: visual logic references missing scene '{target}'."
@@ -137,7 +145,20 @@ impl Game {
     }
 }
 
+struct DebugFrame {
+    rules: VecDeque<usize>,
+    dt: f32,
+    simulate: bool,
+}
+
 pub struct GamePlayback {
+    breakpoints: BTreeSet<(String, String)>,
+    suspended: Option<DebugFrame>,
+    resume: Option<bool>,
+    stop_at_next_rule: bool,
+    packed: BTreeMap<String, (Arc<[u8]>, crate::presentation::Presentation)>,
+    loads: BTreeMap<String, mpsc::Receiver<Result<Scene, String>>>,
+    destination: Option<String>,
     profile: crate::performance::Timing,
     logic: crate::visual_logic::Session,
     game: Game,
@@ -161,7 +182,7 @@ impl GamePlayback {
     }
 
     pub fn with_systems(
-        game: Game,
+        mut game: Game,
         progress: Progress,
         systems: crate::gameplay::Systems,
     ) -> Result<Self, String> {
@@ -188,7 +209,34 @@ impl GamePlayback {
             }
         }
         let play = Playback::new(game.start_scene()?.clone())?;
+        let targets: BTreeSet<_> = game
+            .scenes
+            .values()
+            .flat_map(|s| &s.logic.rules)
+            .flat_map(|r| &r.actions)
+            .filter_map(|a| match a {
+                crate::visual_logic::Action::Travel { id, .. }
+                | crate::visual_logic::Action::Preload { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut packed = BTreeMap::new();
+        for id in targets {
+            let scene = game
+                .scenes
+                .remove(&id)
+                .ok_or_else(|| format!("Unknown scene '{id}'."))?;
+            let bytes = serde_json::to_vec(&scene).map_err(|e| e.to_string())?;
+            packed.insert(id, (Arc::from(bytes), scene.presentation));
+        }
         Ok(Self {
+            breakpoints: Default::default(),
+            suspended: None,
+            resume: None,
+            stop_at_next_rule: false,
+            packed,
+            loads: Default::default(),
+            destination: None,
             profile: Default::default(),
             logic: crate::visual_logic::Session {
                 variables,
@@ -221,7 +269,10 @@ impl GamePlayback {
     }
 
     pub fn presentation(&self, id: &str) -> &crate::presentation::Presentation {
-        &self.game.scenes[id].presentation
+        self.packed
+            .get(id)
+            .map(|p| &p.1)
+            .unwrap_or_else(|| &self.game.scenes[id].presentation)
     }
 
     pub fn current(&self) -> &str {
@@ -229,6 +280,9 @@ impl GamePlayback {
     }
 
     pub fn ui_action(&mut self, button: &str) -> Result<(), String> {
+        if self.suspended.is_some() || self.destination.is_some() {
+            return Ok(());
+        }
         if !self.logic.paused {
             self.play.ui_action(button)?;
         } else if !self.scene().presentation.has_button(button) {
@@ -275,6 +329,28 @@ impl GamePlayback {
     }
 
     pub fn tick_input(&mut self, movement: Vec2, controls: &InputControls, dt: f32) -> bool {
+        if self.suspended.is_some() {
+            return self
+                .resume
+                .take()
+                .is_some_and(|single| self.resume_rules(single));
+        }
+        if let Some(id) = self.destination.clone() {
+            match self.loads[&id].try_recv() {
+                Ok(result) => {
+                    self.destination = None;
+                    self.loads.remove(&id);
+                    return self.activate(id, result);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.destination = None;
+                    self.loads.remove(&id);
+                    self.errors.push(format!("Loader stopped for '{id}'."));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            return false;
+        }
         self.profile = Default::default();
         let dt = if dt.is_finite() {
             dt.clamp(0., 0.1)
@@ -288,50 +364,170 @@ impl GamePlayback {
             self.profile = self.play.profile;
         }
         let author = std::time::Instant::now();
-        if !self.scene().logic.rules.is_empty() {
-            let mut logic = self.logic.clone();
-            let result = logic
-                .evaluate(
-                    self.play.scene(),
-                    crate::visual_logic::Frame {
-                        input: controls,
-                        collisions: &self.play.events()[first_collision..],
-                        animation: if simulate {
-                            self.play.animation_events()
-                        } else {
-                            &[]
-                        },
-                        dt: if simulate { dt } else { 0. },
-                    },
-                    &self.systems,
-                )
-                .and_then(|output| {
-                    crate::gameplay::Systems::apply(
-                        &mut self.play,
-                        &self.game.prefabs,
-                        &mut self.messages,
-                        output.commands,
-                    )?;
-                    self.play.extend_effects(output.effects);
-                    Ok(output.save)
-                });
-            match result {
-                Ok(save) => {
+        if self.scene().logic.rules.is_empty() {
+            return self.finish_frame(dt, simulate, author);
+        }
+        let mut logic = self.logic.clone();
+        let rules = logic.candidates(
+            self.play.scene(),
+            crate::visual_logic::Frame {
+                input: controls,
+                collisions: &self.play.events()[first_collision..],
+                animation: if simulate {
+                    self.play.animation_events()
+                } else {
+                    &[]
+                },
+                dt: if simulate { dt } else { 0. },
+            },
+        );
+        let mut frame = DebugFrame {
+            rules: rules.into(),
+            simulate,
+            dt,
+        };
+        std::mem::swap(&mut self.logic, &mut logic);
+        let mut output = crate::visual_logic::ResultNodes::default();
+        let mut trace = Vec::new();
+        while let Some(&i) = frame.rules.front() {
+            let rule = &self.scene().logic.rules[i];
+            if self.logic.eligible(rule)
+                && (self.stop_at_next_rule
+                    || (!self.breakpoints.is_empty()
+                        && self
+                            .breakpoints
+                            .contains(&(self.current.clone(), rule.id.clone()))))
+            {
+                self.stop_at_next_rule = false;
+                if let Err(e) = self.commit_rules(output, trace) {
+                    logic.started = true;
+                    logic.elapsed = self.logic.elapsed;
+                    logic.buttons.clear();
                     self.logic = logic;
-                    if save {
-                        self.progress.variables.clone_from(&self.logic.variables);
-                        self.progress.checkpoint = Some(self.current.clone());
-                        self.progress_changed = true;
-                    }
+                    self.errors.push(e);
+                    return self.finish_frame(dt, simulate, author);
                 }
-                Err(error) => {
-                    self.logic.buttons.clear();
-                    self.logic.started = true;
-                    self.logic.elapsed = logic.elapsed;
-                    self.errors.push(error);
-                }
+                self.suspended = Some(frame);
+                return false;
+            }
+            frame.rules.pop_front();
+            if let Err(e) = self.run_rule(i, &mut output, &mut trace) {
+                logic.started = true;
+                logic.elapsed = self.logic.elapsed;
+                logic.buttons.clear();
+                self.logic = logic;
+                self.errors.push(e);
+                return self.finish_frame(dt, simulate, author);
             }
         }
+        if let Err(e) = self.commit_rules(output, trace) {
+            logic.started = true;
+            logic.elapsed = self.logic.elapsed;
+            logic.buttons.clear();
+            self.logic = logic;
+            self.errors.push(e);
+        }
+        self.finish_frame(dt, simulate, author)
+    }
+
+    fn run_rule(
+        &mut self,
+        i: usize,
+        output: &mut crate::visual_logic::ResultNodes,
+        trace: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let scene = self.play.scene();
+        let rule = &scene.logic.rules[i];
+        if self.logic.eligible(rule) {
+            self.logic
+                .execute(rule, scene, &self.systems, output)
+                .map_err(|e| format!("Rule '{}': {e}", rule.id))?;
+            trace.push(rule.id.clone());
+        }
+        Ok(())
+    }
+
+    fn commit_rules(
+        &mut self,
+        output: crate::visual_logic::ResultNodes,
+        trace: Vec<String>,
+    ) -> Result<(), String> {
+        crate::gameplay::Systems::apply(
+            &mut self.play,
+            &self.game.prefabs,
+            &mut self.messages,
+            output.commands,
+        )?;
+        self.play.extend_effects(output.effects);
+        if !trace.is_empty() {
+            self.logic.trace = trace;
+        }
+        if output.save {
+            self.progress.variables.clone_from(&self.logic.variables);
+            self.progress.checkpoint = Some(self.current.clone());
+            self.progress_changed = true;
+        }
+        Ok(())
+    }
+
+    pub fn breakpoint(&mut self, scene: &str, rule: &str, enabled: bool) {
+        let key = (scene.to_owned(), rule.to_owned());
+        if enabled {
+            self.breakpoints.insert(key);
+        } else {
+            self.breakpoints.remove(&key);
+        }
+    }
+
+    pub fn stopped_rule(&self) -> Option<&str> {
+        let i = self.suspended.as_ref()?.rules.front()?;
+        Some(&self.scene().logic.rules[*i].id)
+    }
+
+    pub fn request_resume(&mut self, single: bool) {
+        if self.suspended.is_some() {
+            self.resume = Some(single);
+        }
+    }
+
+    fn resume_rules(&mut self, single: bool) -> bool {
+        let Some(mut frame) = self.suspended.take() else {
+            return false;
+        };
+        let mut executed = false;
+        while let Some(&i) = frame.rules.front() {
+            let rule = &self.scene().logic.rules[i];
+            if self.logic.eligible(rule)
+                && executed
+                && (single
+                    || self
+                        .breakpoints
+                        .contains(&(self.current.clone(), rule.id.clone())))
+            {
+                self.suspended = Some(frame);
+                return false;
+            }
+            frame.rules.pop_front();
+            if self.logic.eligible(rule) {
+                let mut output = Default::default();
+                let mut trace = Vec::new();
+                let previous = self.logic.clone();
+                if let Err(e) = self
+                    .run_rule(i, &mut output, &mut trace)
+                    .and_then(|_| self.commit_rules(output, trace))
+                {
+                    self.logic = previous;
+                    self.errors.push(e);
+                    break;
+                }
+                executed = true;
+            }
+        }
+        self.stop_at_next_rule = single;
+        self.finish_frame(frame.dt, frame.simulate, std::time::Instant::now())
+    }
+
+    fn finish_frame(&mut self, dt: f32, simulate: bool, author: std::time::Instant) -> bool {
         if simulate {
             if let Err(error) =
                 self.systems
@@ -345,11 +541,26 @@ impl GamePlayback {
         let mut next = None;
         for effect in self.play.take_effects() {
             match effect {
+                Effect::Preload(id) => {
+                    if let Err(e) = self.preload(&id) {
+                        self.errors.push(e);
+                    }
+                }
+                Effect::Unload(id) => {
+                    if let Some(rx) = self.loads.remove(&id) {
+                        let _ = std::thread::Builder::new()
+                            .name("forge-scene-unload".into())
+                            .spawn(move || drop(rx));
+                    }
+                }
+                Effect::Travel(id, loading) => {
+                    next.get_or_insert((id, Some(loading)));
+                }
                 Effect::Scene(id) => {
-                    next.get_or_insert(id);
+                    next.get_or_insert((id, None));
                 }
                 Effect::Save(id) => {
-                    if self.game.scenes.contains_key(&id) {
+                    if self.game.scenes.contains_key(&id) || self.packed.contains_key(&id) {
                         if self.progress.checkpoint.as_deref() != Some(&id) {
                             self.progress.checkpoint = Some(id);
                             self.progress_changed = true;
@@ -361,13 +572,10 @@ impl GamePlayback {
                 }
                 Effect::Resume => {
                     if next.is_none() {
-                        if let Some(id) = self
-                            .progress
-                            .checkpoint
-                            .as_ref()
-                            .filter(|id| self.game.scenes.contains_key(*id))
-                        {
-                            next = Some(id.clone());
+                        if let Some(id) = self.progress.checkpoint.as_ref().filter(|id| {
+                            self.game.scenes.contains_key(*id) || self.packed.contains_key(*id)
+                        }) {
+                            next = Some((id.clone(), None));
                         }
                     }
                 }
@@ -392,20 +600,68 @@ impl GamePlayback {
                 }
             }
         }
-        let Some(next) = next else {
+        let Some((id, loading)) = next else {
             return false;
         };
-        let result = self
-            .game
+        if let Some(loading) = loading {
+            let scene = self.read_scene(&loading);
+            if self.activate(loading, scene) {
+                match self.preload(&id) {
+                    Ok(()) => self.destination = Some(id),
+                    Err(e) => self.errors.push(e),
+                }
+                return true;
+            }
+            return false;
+        }
+        let scene = self.read_scene(&id);
+        self.activate(id, scene)
+    }
+
+    fn read_scene(&self, id: &str) -> Result<Scene, String> {
+        if let Some((bytes, _)) = self.packed.get(id) {
+            return Scene::decode(bytes);
+        }
+        self.game
             .scenes
-            .get(&next)
-            .ok_or_else(|| format!("Unknown scene '{next}'."))
-            .and_then(|scene| Playback::new(scene.clone()));
-        match result {
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown scene '{id}'."))
+    }
+
+    pub fn preload(&mut self, id: &str) -> Result<(), String> {
+        if self.loads.contains_key(id) {
+            return Ok(());
+        }
+        let bytes = self
+            .packed
+            .get(id)
+            .ok_or_else(|| format!("'{id}' is not a streaming destination."))?
+            .0
+            .clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("forge-scene-load".into())
+            .spawn(move || {
+                let _ = tx.send(Scene::decode(&bytes));
+            })
+            .map_err(|e| e.to_string())?;
+        self.loads.insert(id.into(), rx);
+        Ok(())
+    }
+
+    fn activate(&mut self, next: String, scene: Result<Scene, String>) -> bool {
+        match scene.and_then(Playback::new) {
             Ok(play) => {
                 self.errors.extend(self.play.take_script_errors());
                 self.messages.clear();
-                self.play = play;
+                let previous = std::mem::replace(&mut self.play, play);
+                if self.packed.contains_key(&self.current) {
+                    let scene = previous.into_scene();
+                    let _ = std::thread::Builder::new()
+                        .name("forge-scene-unload".into())
+                        .spawn(move || drop(scene));
+                }
                 self.logic.reset_scene();
                 self.current = next;
                 true

@@ -164,6 +164,7 @@ enum Action {
     FoundryDemo,
     VaultDemo,
     PrefabDemo,
+    TransitDemo,
     Presentation,
     Script,
     ProjectSave,
@@ -200,6 +201,7 @@ impl Action {
             Self::New2d => "New 2D scene",
             Self::PlatformerDemo => "Open Afterlight",
             Self::FoundryDemo => "Open Signal Foundry",
+            Self::TransitDemo => "Open Transit",
             Self::PrefabDemo => "Open Prefab Workshop",
             Self::VaultDemo => "Open Relay Vault",
             Self::Presentation => "Game UI Editor",
@@ -242,6 +244,7 @@ impl Action {
             Self::New2d => "Create an orthographic scene with a tile layer",
             Self::PlatformerDemo => "Open the two-level 2D platformer project",
             Self::FoundryDemo => "Open the 3D navigation and physics project",
+            Self::TransitDemo => "Debug a round trip through a shared loading scene",
             Self::PrefabDemo => "Explore a base prefab and its variant in two scenes",
             Self::VaultDemo => "Open the visual logic and persistence project",
             Self::Presentation => "Design the game overlay for this scene",
@@ -1131,10 +1134,10 @@ impl Editor {
                 .default_width(670.)
                 .open(&mut self.logic_open)
                 .show(ctx, |ui| {
-                    if let Some(play) = &self.preview {
-                        logic_editor::Designer::live(ui, play);
+                    if let Some(play) = &mut self.preview {
+                        self.logic_designer.live(ui, play);
                     } else {
-                        self.logic_designer.edit(ui, &mut self.scene);
+                        self.logic_designer.edit(ui, &mut self.scene, self.project.as_ref().map_or("main", |p|p.active.as_str()));
                     }
                 });
         }
@@ -1291,7 +1294,8 @@ impl Editor {
                     self.build_rust(true);
                 } else {
                     match self.game(true).and_then(GamePlayback::new) {
-                        Ok(preview) => {
+                        Ok(mut preview) => {
+                            self.logic_designer.attach(&mut preview);
                             self.overlay = Some(Overlay::new(&preview.scene().presentation));
                             self.preview = Some(preview);
                             self.physics_events.clear();
@@ -3081,7 +3085,7 @@ impl Editor {
             | Action::Application
             | Action::ProjectDemo
             | Action::New2d
-            | Action::PrefabDemo
+            | Action::TransitDemo | Action::PrefabDemo
             | Action::VaultDemo
             | Action::FoundryDemo
             | Action::PlatformerDemo
@@ -3173,7 +3177,7 @@ impl Editor {
                         | Action::RenderingDemo
                         | Action::Application
                         | Action::ProjectDemo
-                        | Action::New2d | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                        | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                         | Action::Presentation
                         | Action::ColorShader
                         | Action::Dependencies
@@ -3332,7 +3336,7 @@ impl Editor {
                             | Action::RenderingDemo
                             | Action::Open
                             | Action::ProjectDemo
-                            | Action::New2d | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                            | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                     );
                 if discarding {
                     ui.colored_label(Color32::YELLOW, "This will discard unsaved changes.");
@@ -3378,7 +3382,7 @@ impl Editor {
                 | Action::Application
                 | Action::ProjectDemo
                 | Action::New2d
-                | Action::PrefabDemo
+                | Action::TransitDemo | Action::PrefabDemo
                 | Action::VaultDemo
                 | Action::FoundryDemo
                 | Action::PlatformerDemo
@@ -3557,6 +3561,10 @@ impl Editor {
                     self.replace_scene(scene, None);
                     Ok("New 2D scene".into())
                 }
+            }
+            Action::TransitDemo => {
+                self.open_project(Project::transit()?, None)?;
+                Ok("Opened Transit".into())
             }
             Action::PrefabDemo => {
                 self.open_project(Project::prefab_workshop()?, None)?;

@@ -22,6 +22,13 @@ pub fn systems() -> Result<gameplay::Systems,String> {
     Ok(systems)
 }
 
+pub fn test_logic(path: &std::path::Path) -> Result<(), String> {
+    let game = game::Game::decode(SCENE, Some(SCENES))?;
+    game.validate_schemas(&component_schemas()?)?;
+    let play = game::GamePlayback::with_systems(game, progress::Progress::default(), systems()?)?;
+    logic_test::run(play, path)
+}
+
 pub fn check_scene() -> Result<(), String> {
     let game = game::Game::decode(SCENE, Some(SCENES))?;
     game.validate_schemas(&component_schemas()?)?;

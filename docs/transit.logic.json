@@ -1,0 +1,13 @@
+[
+  {"op":"expect_scene","id":"station"},
+  {"op":"tick","frames":1},
+  {"op":"button","id":"depart"},
+  {"op":"expect_scene","id":"loading"},
+  {"op":"wait_scene","id":"observatory"},
+  {"op":"expect_variable","name":"trips","value":{"type":"integer","value":1}},
+  {"op":"tick","frames":1},
+  {"op":"button","id":"depart"},
+  {"op":"expect_scene","id":"loading"},
+  {"op":"wait_scene","id":"station"},
+  {"op":"expect_variable","name":"trips","value":{"type":"integer","value":2}}
+]
