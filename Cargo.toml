@@ -1,6 +1,6 @@
 [package]
 name = "forge3d"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 default-run = "forge3d"
 
@@ -25,6 +25,7 @@ base64 = "0.22"
 gltf = { version = "1.4", features = ["KHR_materials_unlit"] }
 urlencoding = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rapier2d = { version = "=0.26.1", features = ["enhanced-determinism"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 gilrs = "0.11"

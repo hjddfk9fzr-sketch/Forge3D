@@ -129,3 +129,140 @@ fn scene_capture_keeps_tiles_below_the_courier() {
     assert_eq!(frame.get_pixel(100, 33).0, [27, 43, 72, 255]);
     assert_eq!(frame.get_pixel(57, 107).0, [41, 255, 225, 255]);
 }
+
+#[test]
+fn stamps_clip_to_edges_and_autotiles_follow_neighbour_edits() {
+    use forge3d::canvas2d::{Brush, Canvas};
+    let mut canvas = Canvas::new(4, 4);
+    let stamp = Brush {
+        width: 2,
+        tiles: vec![0, 1, 1, 1],
+    };
+    canvas.stamp(0, 0, 0, &stamp, false);
+    canvas.layers[0].autotile = Some(9);
+    assert_eq!(canvas.tile_frame(&canvas.layers[0], 1, 1), 9 + 1 + 8);
+    canvas.paint(0, 0, 1, 0);
+    assert_eq!(canvas.tile_frame(&canvas.layers[0], 1, 1), 10);
+    canvas.stamp(0, -1, -1, &stamp, false);
+    assert!(canvas.solid(0, 0));
+    canvas.stamp(0, -1, -1, &stamp, true);
+    assert!(!canvas.solid(0, 0));
+}
+
+#[test]
+fn bridge_keeps_integer_camera_scale_and_pinned_platform_swings() {
+    let game = Project::platformer().unwrap().game(Some("bridge")).unwrap();
+    let scene = &game.scenes["bridge"];
+    let canvas = scene.canvas2d.as_ref().unwrap();
+    for (w, h) in [(320., 180.), (1280., 720.), (1001., 801.)] {
+        let r = canvas.view_area([10.013, 8.017, 0.].into(), 10.5, w / h, h);
+        let scale = h / r.h / 16.;
+        assert!((scale - scale.round()).abs() < 1e-5 && scale >= 1.);
+    }
+    let platform = scene
+        .objects
+        .iter()
+        .find(|o| o.name == "Suspended platform")
+        .unwrap();
+    let id = platform.id;
+    let initial = Vec2::new(platform.position[0], platform.position[1]);
+    let anchor = Vec2::from_array(platform.body2d.as_ref().unwrap().hinge.unwrap());
+    let mut play = GamePlayback::new(game).unwrap();
+    for _ in 0..30 {
+        play.tick(Vec2::ZERO, STEP);
+    }
+    let platform = play.scene().objects.iter().find(|o| o.id == id).unwrap();
+    let pos = Vec2::new(platform.position[0], platform.position[1]);
+    assert!(pos.distance(initial) > 0.2 && platform.rotation[2].abs() > 1.);
+    assert!((pos.distance(anchor) - initial.distance(anchor)).abs() < 0.03);
+}
+
+#[test]
+fn polygon_queries_respect_shape_and_tile_boundaries() {
+    use forge3d::canvas2d::{objects_at, raycast};
+    let mut scene = empty_2d();
+    let mut o = Object::new("Ramp", Shape::Empty);
+    o.position = [5., 5., 0.];
+    o.body2d = Some(Body {
+        polygon: vec![[-1., 1.], [1., -1.], [1., 1.]],
+        ..Default::default()
+    });
+    let id = scene.add_object(o).unwrap();
+    assert!(objects_at(&scene, [4.2, 4.2]).is_empty());
+    assert_eq!(objects_at(&scene, [5.8, 5.8]), [id]);
+    let hit = raycast(&scene, [5., 2.], [0., 2.], 10., None).unwrap();
+    assert_eq!(hit.object, Some(id));
+    assert!((hit.distance - 3.).abs() < 1e-4);
+    scene.canvas2d.as_mut().unwrap().paint(0, 2, 2, 1);
+    assert_eq!(
+        raycast(&scene, [3., 2.5], [-1., 0.], 1., None)
+            .unwrap()
+            .tile,
+        Some([2, 2])
+    );
+    scene.objects[0].body2d.as_mut().unwrap().polygon =
+        vec![[0., 0.], [1., 1.], [0., 1.], [1., 0.]];
+    assert!(scene.validate().is_err());
+}
+
+#[test]
+fn released_afterlight_scenario_reaches_finish() {
+    let play = GamePlayback::new(Project::platformer().unwrap().game(None).unwrap()).unwrap();
+    forge3d::logic_test::run(
+        play,
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/afterlight.logic.json"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn restitution_changes_dynamic_floor_impact_and_shadows_occlude_light() {
+    use forge3d::canvas2d::{BodyKind, Light};
+    let mut scene = empty_2d();
+    scene.camera.target = [5., 5., 0.];
+    scene.camera.distance = 10.;
+    let canvas = scene.canvas2d.as_mut().unwrap();
+    for x in 0..10 {
+        canvas.paint(0, x, 8, 1);
+    }
+    let mut body = Object::new("Bouncer", Shape::Empty);
+    body.position = [5., 5., 0.];
+    body.body2d = Some(Body {
+        kind: BodyKind::Dynamic,
+        ..Default::default()
+    });
+    scene.add_object(body).unwrap();
+    let rebound = |mut s: forge3d::runtime::Scene, bounce| {
+        s.objects[0].body2d.as_mut().unwrap().material.restitution = bounce;
+        let mut play = GamePlayback::new(Game::single(s)).unwrap();
+        let mut landed = false;
+        let mut top = 8_f32;
+        for _ in 0..120 {
+            play.tick(Vec2::ZERO, STEP);
+            let y = play.scene().objects[0].position[1];
+            landed |= y > 7.45;
+            if landed {
+                top = top.min(y);
+            }
+        }
+        assert!(landed);
+        top
+    };
+    assert!(rebound(scene.clone(), 1.) < rebound(scene.clone(), 0.) - 0.25);
+    let canvas = scene.canvas2d.as_mut().unwrap();
+    canvas.lights.push(Light {
+        position: [3., 5.],
+        radius: 5.,
+        color: [255, 200, 80, 240],
+        shadows: true,
+    });
+    let sample = |s: &forge3d::runtime::Scene| {
+        image::load_from_memory(&forge3d::capture::png(s, 200, 200).unwrap())
+            .unwrap()
+            .into_rgba8()
+            .get_pixel(125, 100)[0]
+    };
+    let shadow = sample(&scene);
+    scene.canvas2d.as_mut().unwrap().lights[0].shadows = false;
+    assert!(sample(&scene) > shadow + 12);
+}

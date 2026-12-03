@@ -1,14 +1,14 @@
 //! Two small levels for the 2D template.
 use super::*;
 use crate::{
-    canvas2d::{Atlas, Body, BodyKind, Sprite},
+    canvas2d::{Atlas, Body, BodyKind, Brush, Emitter, Light, Sprite},
     controls::Action,
     settings::Application,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
 fn atlas() -> Result<Atlas, String> {
-    let image = RgbaImage::from_fn(16 * 8, 16, |x, y| {
+    let image = RgbaImage::from_fn(16 * 24, 16, |x, y| {
         let frame = x / 16;
         let x = x % 16;
         let color = match frame {
@@ -50,6 +50,20 @@ fn atlas() -> Result<Atlas, String> {
                     [70, 218, 191, 255]
                 } else {
                     [18, 71, 89, 255]
+                }
+            }
+            8..=23 => {
+                let mask = frame - 8;
+                if (mask & 1 == 0 && y < 2)
+                    || (mask & 2 == 0 && x >= 14)
+                    || (mask & 4 == 0 && y >= 14)
+                    || (mask & 8 == 0 && x < 2)
+                {
+                    [122, 223, 174, 255]
+                } else if (x + y) % 11 == 0 {
+                    [65, 109, 112, 255]
+                } else {
+                    [34, 72, 89, 255]
                 }
             }
             _ => {
@@ -109,6 +123,32 @@ fn course(app: &Application, id: &str, next: &str, night: bool) -> Result<Scene,
             canvas.paint(1, x, y, 2);
         }
     }
+    if night {
+        canvas.pixels_per_unit = 16;
+        canvas.layers[0].autotile = Some(9);
+        canvas.layers[1].parallax = 0.55;
+        canvas.brushes.insert(
+            "stairs".into(),
+            Brush {
+                width: 3,
+                tiles: vec![0, 0, 1, 0, 1, 1, 1, 1, 1],
+            },
+        );
+        canvas.lights.push(Light {
+            position: [8., 6.],
+            radius: 5.,
+            color: [255, 205, 126, 180],
+            shadows: true,
+        });
+        canvas.emitters.push(Emitter {
+            position: [8., 6.],
+            velocity: [0., -0.8],
+            spread: 0.5,
+            lifetime: 1.75,
+            count: 20,
+            color: [255, 221, 158, 230],
+        });
+    }
     let mut actor = Object::new("Courier", Shape::Empty);
     actor.position = [3., 9.4, 0.];
     actor.speed = 7.;
@@ -116,6 +156,7 @@ fn course(app: &Application, id: &str, next: &str, night: bool) -> Result<Scene,
         kind: BodyKind::Character,
         size: [0.65, 0.92],
         jump_speed: 11.7,
+        ..Body::default()
     });
     actor.sprite2d = Some(Sprite {
         atlas: "afterlight".into(),
@@ -154,6 +195,26 @@ fn course(app: &Application, id: &str, next: &str, night: bool) -> Result<Scene,
       fn on_event(object,event) {{ if event.kind=="trigger_enter" && event.other_name=="Courier" {{ object.next_scene="{next}"; }} object }}"#
     ));
     scene.add_object(exit)?;
+    if night {
+        let mut platform = Object::new("Suspended platform", Shape::Empty);
+        platform.position = [10., 6., 0.];
+        platform.sprite2d = Some(Sprite {
+            atlas: "afterlight".into(),
+            first: 0,
+            frames: 1,
+            fps: 0.,
+            depth: 1,
+            size: [2.6, 0.42],
+        });
+        platform.body2d = Some(Body {
+            kind: BodyKind::Dynamic,
+            size: [2.6, 0.42],
+            polygon: vec![[-1.3, -0.21], [1.3, -0.21], [1.05, 0.21], [-1.05, 0.21]],
+            hinge: Some([9., 3.]),
+            ..Default::default()
+        });
+        scene.add_object(platform)?;
+    }
     scene.presentation.widgets = vec![
         text(
             [0.04, 0.06, 0.35, 0.08],
@@ -174,7 +235,7 @@ impl Project {
             title: "Afterlight".into(),
             identifier: "org.forge3d.afterlight".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            version_code: 190,
+            version_code: 220,
             ..Application::default()
         };
         let mut menu = crate::canvas2d::empty_2d();

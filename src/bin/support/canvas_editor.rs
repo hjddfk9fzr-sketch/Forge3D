@@ -9,6 +9,9 @@ pub(super) struct Tools {
     pub painting: bool,
     layer: usize,
     brush: u16,
+    stamp: String,
+    stamp_name: String,
+    stamp_rows: String,
     file: String,
     id: String,
     frame_size: [u16; 2],
@@ -22,6 +25,9 @@ impl Default for Tools {
             painting: false,
             layer: 0,
             brush: 1,
+            stamp: String::new(),
+            stamp_name: String::new(),
+            stamp_rows: "1 1\n1 1".into(),
             file: String::new(),
             id: String::new(),
             frame_size: [16, 16],
@@ -52,6 +58,11 @@ impl Tools {
             });
             canvas.resize(width, height);
             ui.color_edit_button_srgba_unmultiplied(&mut canvas.background);
+            ui.add(
+                egui::DragValue::new(&mut canvas.pixels_per_unit)
+                    .range(0..=256)
+                    .prefix("Pixels per tile (0 = free zoom) "),
+            );
             number(ui, "Gravity", &mut canvas.gravity, 0. ..=200.);
             size(
                 ui,
@@ -104,6 +115,27 @@ impl Tools {
                 let max = layer.atlas.as_ref().map_or(1, |id| {
                     canvas.atlases[id].frames().min(usize::from(u16::MAX)) as u16
                 });
+                if layer.solid {
+                    layer.parallax = 1.;
+                } else {
+                    number(ui, "Parallax", &mut layer.parallax, 0. ..=2.);
+                }
+                let mut autotile = layer.autotile.is_some() && max >= 16;
+                ui.add_enabled(
+                    max >= 16,
+                    egui::Checkbox::new(&mut autotile, "Autotile (16 adjacency frames)"),
+                );
+                if autotile {
+                    let first = layer.autotile.get_or_insert(1);
+                    *first = (*first).min(max - 15);
+                    ui.add(
+                        egui::DragValue::new(first)
+                            .range(1..=max - 15)
+                            .prefix("First variant "),
+                    );
+                } else {
+                    layer.autotile = None;
+                }
                 if self.painting {
                     ui.label("Left drag paints. Right drag erases.");
                 }
@@ -124,6 +156,135 @@ impl Tools {
                     }
                 }
             });
+        ui.collapsing("Custom tile brushes", |ui| {
+            egui::ComboBox::from_label("Active brush")
+                .selected_text(if self.stamp.is_empty() {
+                    "Single tile"
+                } else {
+                    &self.stamp
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.stamp, String::new(), "Single tile");
+                    for (key, brush) in &canvas.brushes {
+                        if ui
+                            .selectable_value(&mut self.stamp, key.clone(), key)
+                            .clicked()
+                        {
+                            self.stamp_name = key.clone();
+                            self.stamp_rows = brush
+                                .tiles
+                                .chunks(usize::from(brush.width).max(1))
+                                .map(|row| {
+                                    row.iter().map(u16::to_string).collect::<Vec<_>>().join(" ")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                        }
+                    }
+                });
+            ui.add(egui::TextEdit::singleline(&mut self.stamp_name).hint_text("Brush ID"));
+            ui.label("Rows of tile IDs, separated by spaces. Zero skips a cell.");
+            ui.text_edit_multiline(&mut self.stamp_rows);
+            if ui.button("Save brush").clicked() {
+                let name = self.stamp_name.trim();
+                let rows: Result<Vec<Vec<u16>>, _> = self
+                    .stamp_rows
+                    .lines()
+                    .map(|line| line.split_whitespace().map(str::parse).collect())
+                    .collect();
+                match rows {
+                    Ok(rows)
+                        if !name.is_empty()
+                            && name.len() <= 80
+                            && name.bytes().all(|b| {
+                                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
+                            })
+                            && (canvas.brushes.len() < 64 || canvas.brushes.contains_key(name))
+                            && (1..=16).contains(&rows.len())
+                            && (1..=16).contains(&rows[0].len())
+                            && rows.iter().all(|r| r.len() == rows[0].len()) =>
+                    {
+                        canvas.brushes.insert(
+                            name.into(),
+                            forge3d::canvas2d::Brush {
+                                width: rows[0].len() as u16,
+                                tiles: rows.into_iter().flatten().collect(),
+                            },
+                        );
+                        self.stamp = name.into();
+                        self.feedback.clear();
+                    }
+                    _ => {
+                        self.feedback =
+                            "Use a lowercase brush ID and a rectangular pattern up to 16 × 16."
+                                .into()
+                    }
+                }
+            }
+            if !self.stamp.is_empty() && ui.button("Remove active brush").clicked() {
+                canvas.brushes.remove(&self.stamp);
+                self.stamp.clear();
+            }
+            if !self.feedback.is_empty() {
+                ui.label(&self.feedback);
+            }
+        });
+        ui.collapsing("Lights and particles", |ui| {
+            if canvas.lights.len() < 32 && ui.button("Add point light").clicked() {
+                canvas.lights.push(forge3d::canvas2d::Light {
+                    position: [view.target[0], view.target[1]],
+                    radius: 4.,
+                    color: [255, 205, 125, 155],
+                    shadows: true,
+                });
+            }
+            let mut remove = None;
+            for (i, l) in canvas.lights.iter_mut().enumerate() {
+                ui.push_id(("light", i), |ui| {
+                    size(ui, "Light X / Y", &mut l.position, -5000. ..=5000.);
+                    number(ui, "Radius", &mut l.radius, 0.05..=64.);
+                    ui.color_edit_button_srgba_unmultiplied(&mut l.color);
+                    ui.checkbox(&mut l.shadows, "Cast shadows");
+                    if ui.small_button("Remove light").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                canvas.lights.remove(i);
+            }
+            if canvas.emitters.len() < 32 && ui.button("Add particle emitter").clicked() {
+                canvas.emitters.push(forge3d::canvas2d::Emitter {
+                    position: [view.target[0], view.target[1]],
+                    velocity: [0., -1.],
+                    spread: 0.5,
+                    lifetime: 2.,
+                    count: 24,
+                    color: [255, 195, 112, 220],
+                });
+            }
+            let mut remove = None;
+            for (i, e) in canvas.emitters.iter_mut().enumerate() {
+                ui.push_id(("emitter", i), |ui| {
+                    size(ui, "Emitter X / Y", &mut e.position, -5000. ..=5000.);
+                    size(ui, "Velocity", &mut e.velocity, -100. ..=100.);
+                    number(ui, "Spread", &mut e.spread, 0. ..=100.);
+                    number(ui, "Lifetime", &mut e.lifetime, 0.05..=60.);
+                    ui.add(
+                        egui::DragValue::new(&mut e.count)
+                            .range(0..=256)
+                            .prefix("Particles "),
+                    );
+                    ui.color_edit_button_srgba_unmultiplied(&mut e.color);
+                    if ui.small_button("Remove emitter").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                canvas.emitters.remove(i);
+            }
+        });
         egui::CollapsingHeader::new("Import sprite atlas").show(ui, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.file).hint_text("PNG path"));
             ui.add(egui::TextEdit::singleline(&mut self.id).hint_text("Atlas ID"));
@@ -226,6 +387,49 @@ impl Tools {
                         }
                     });
                 size(ui, "Body size", &mut body.size, 0.01..=32.);
+                ui.collapsing("Collider and material", |ui| {
+                    number(ui, "Friction", &mut body.material.friction, 0. ..=4.);
+                    number(ui, "Bounce", &mut body.material.restitution, 0. ..=1.);
+                    number(ui, "Density", &mut body.material.density, 0.01..=1000.);
+                    if body.polygon.is_empty() {
+                        if ui.button("Add convex polygon").clicked() {
+                            let [w, h] = body.size;
+                            body.polygon =
+                                vec![[-w / 2., h / 2.], [w / 2., -h / 2.], [w / 2., h / 2.]];
+                        }
+                    } else {
+                        for (i, p) in body.polygon.iter_mut().enumerate() {
+                            size(ui, &format!("Vertex {}", i + 1), p, -32. ..=32.);
+                        }
+                        if body.polygon.len() < 16 && ui.button("Split last edge").clicked() {
+                            let a = body.polygon[0];
+                            let b = *body.polygon.last().unwrap();
+                            body.polygon
+                                .push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+                        }
+                        if body.polygon.len() > 3 && ui.button("Remove last vertex").clicked() {
+                            body.polygon.pop();
+                        }
+                        if ui.button("Use box").clicked() {
+                            body.polygon.clear();
+                        }
+                    }
+                });
+                if body.kind == BodyKind::Dynamic {
+                    size(ui, "Initial velocity", &mut body.velocity, -100. ..=100.);
+                    let mut pinned = body.hinge.is_some();
+                    ui.checkbox(&mut pinned, "Revolute joint to world");
+                    if pinned {
+                        let anchor = body
+                            .hinge
+                            .get_or_insert([object.position[0], object.position[1] - 1.]);
+                        size(ui, "Pivot X / Y", anchor, -5000. ..=5000.);
+                    } else {
+                        body.hinge = None;
+                    }
+                } else {
+                    body.hinge = None;
+                }
                 if body.kind == BodyKind::Character {
                     number(ui, "Move speed", &mut object.speed, 0. ..=100.);
                     number(ui, "Jump speed", &mut body.jump_speed, 0. ..=100.);
@@ -263,8 +467,23 @@ impl Tools {
             self.stroke = None;
             return;
         };
-        let offset = (pointer - response.rect.center()) * scale;
-        let point = [offset.x + view.target[0], offset.y + view.target[1]];
+        let canvas = scene.canvas2d.as_ref().unwrap();
+        let area = canvas.view_area(
+            macroquad::prelude::Vec3::from_array(view.target),
+            view.distance,
+            response.rect.aspect_ratio(),
+            response.rect.height() * ui.ctx().pixels_per_point(),
+        );
+        let local = pointer - response.rect.min;
+        let mut point = [
+            area.x + local.x * area.w / response.rect.width(),
+            area.y + local.y * area.h / response.rect.height(),
+        ];
+        if self.painting {
+            let parallax = canvas.layers.get(self.layer).map_or(1., |l| l.parallax);
+            point[0] -= (area.x + area.w * 0.5) * (1. - parallax);
+            point[1] -= (area.y + area.h * 0.5) * (1. - parallax);
+        }
         if self.painting {
             let tile =
                 if response.secondary_clicked() || response.dragged_by(PointerButton::Secondary) {
@@ -288,7 +507,18 @@ impl Tools {
             let dx = end[0] - start[0];
             let dy = end[1] - start[1];
             let steps = dx.abs().max(dy.abs()).clamp(1, 1024);
+            let stamp = canvas.brushes.get(&self.stamp).cloned();
             for i in 0..=steps {
+                if let Some(b) = &stamp {
+                    canvas.stamp(
+                        self.layer,
+                        start[0] + dx * i / steps,
+                        start[1] + dy * i / steps,
+                        b,
+                        tile == 0,
+                    );
+                    continue;
+                }
                 canvas.paint(
                     self.layer,
                     start[0] + dx * i / steps,

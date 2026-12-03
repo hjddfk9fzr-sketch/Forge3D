@@ -179,10 +179,7 @@ impl Graph {
                 } => {
                     object(*id).is_some_and(|o| {
                         if scene.canvas2d.is_some() {
-                            *sensor
-                                && o.body2d.as_ref().is_some_and(|body| {
-                                    body.kind == crate::canvas2d::BodyKind::Sensor
-                                })
+                            o.body2d.as_ref().is_some_and(|body| (body.kind == crate::canvas2d::BodyKind::Sensor) == *sensor)
                         } else {
                             o.body.as_ref().is_some_and(|body| body.sensor == *sensor)
                         }

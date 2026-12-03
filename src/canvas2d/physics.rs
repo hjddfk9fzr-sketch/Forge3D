@@ -45,6 +45,7 @@ struct Motion {
 
 #[derive(Default)]
 pub(crate) struct World {
+    rigid: Option<super::rigid::Solver>,
     motion: HashMap<u64, Motion>,
     contacts: BTreeSet<(u64, u64)>,
 }
@@ -55,6 +56,24 @@ impl World {
     pub fn step(&mut self, scene: &mut Scene, actions: GameActions, dt: f32) -> Vec<Event> {
         let canvas = scene.canvas2d.as_mut().unwrap();
         canvas.time = (canvas.time + dt).rem_euclid(3600.);
+        if self.rigid.is_some()
+            || scene.logic.rules.iter().any(|r| {
+                matches!(
+                    r.event,
+                    crate::visual_logic::Event::Contact { sensor: false, .. }
+                )
+            })
+            || scene
+                .objects
+                .iter()
+                .any(|o| o.body2d.as_ref().is_some_and(super::rigid::advanced))
+        {
+            return self
+                .rigid
+                .get_or_insert_with(|| super::rigid::Solver::new(scene))
+                .step(scene, actions, dt);
+        }
+        let canvas = scene.canvas2d.as_ref().unwrap();
         let solids: Vec<_> = scene
             .objects
             .iter()

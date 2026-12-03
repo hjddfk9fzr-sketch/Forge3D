@@ -343,16 +343,17 @@ fn png_2d(
     height: u32,
 ) -> Result<Vec<u8>, String> {
     use image::{Pixel, Rgba};
-    let area = crate::canvas2d::area(
+    let area = canvas.view_area(
         Vec3::from_array(scene.camera.target),
         scene.camera.distance.max(0.25),
         width as f32 / height as f32,
+        height as f32,
     );
     let mut frame = RgbaImage::from_pixel(width, height, Rgba(canvas.background));
     let mut atlases = HashMap::new();
     let mut error = None;
     let mut budget = 48_000_000;
-    crate::canvas2d::primitives(scene, canvas, area, |rect, sprite, color| {
+    crate::canvas2d::primitives(scene, canvas, area, |rect, sprite, color, rotation| {
         let scale = height as f32 / area.h;
         let x = (rect.x - area.x) * scale;
         let y = (rect.y - area.y) * scale;
@@ -362,8 +363,13 @@ fn png_2d(
             ((start - 0.5).ceil().clamp(0., limit as f32) as u32)
                 ..((start + length - 0.5).ceil().clamp(0., limit as f32) as u32)
         };
-        let cols = pixels(x, w, width);
-        let rows = pixels(y, h, height);
+        let (sin, cos) = rotation.sin_cos();
+        let bw = w * cos.abs() + h * sin.abs();
+        let bh = w * sin.abs() + h * cos.abs();
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let cols = pixels(cx - bw * 0.5, bw, width);
+        let rows = pixels(cy - bh * 0.5, bh, height);
         if cols.is_empty() || rows.is_empty() || error.is_some() {
             return;
         }
@@ -390,16 +396,56 @@ fn png_2d(
         };
         for py in rows {
             for px in cols.clone() {
+                let dx = px as f32 + 0.5 - cx;
+                let dy = py as f32 + 0.5 - cy;
+                let local_x = cos * dx + sin * dy + w * 0.5;
+                let local_y = -sin * dx + cos * dy + h * 0.5;
+                if local_x < 0. || local_y < 0. || local_x >= w || local_y >= h {
+                    continue;
+                }
                 let pixel = if let Some((image, source)) = &source {
-                    let u =
-                        (((px as f32 + 0.5 - x) * source.w / w).floor()).clamp(0., source.w - 1.);
-                    let v =
-                        (((py as f32 + 0.5 - y) * source.h / h).floor()).clamp(0., source.h - 1.);
+                    let u = ((local_x * source.w / w).floor()).clamp(0., source.w - 1.);
+                    let v = ((local_y * source.h / h).floor()).clamp(0., source.h - 1.);
                     *image.get_pixel((source.x + u) as u32, (source.y + v) as u32)
                 } else {
                     Rgba(color)
                 };
                 frame.get_pixel_mut(px, py).blend(&pixel);
+            }
+        }
+    });
+    crate::canvas2d::effects::triangles(scene, canvas, area, |a, b, c, color| {
+        if error.is_some() {
+            return;
+        }
+        let scale = height as f32 / area.h;
+        let screen =
+            |p: macroquad::prelude::Vec2| (p - macroquad::prelude::vec2(area.x, area.y)) * scale;
+        let (a, b, c) = (screen(a), screen(b), screen(c));
+        let lo = a.min(b).min(c).floor();
+        let hi = a.max(b).max(c).ceil();
+        let det = (b - a).perp_dot(c - a);
+        if det.abs() < 1e-8 {
+            return;
+        }
+        let x0 = lo.x.clamp(0., width as f32) as u32;
+        let x1 = hi.x.clamp(0., width as f32) as u32;
+        let y0 = lo.y.clamp(0., height as f32) as u32;
+        let y1 = hi.y.clamp(0., height as f32) as u32;
+        let cost = (x1 - x0) * (y1 - y0);
+        if cost > budget {
+            error = Some("2D effects exceed the capture drawing budget.".into());
+            return;
+        }
+        budget -= cost;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = macroquad::prelude::vec2(x as f32 + 0.5, y as f32 + 0.5) - a;
+                let u = p.perp_dot(c - a) / det;
+                let v = (b - a).perp_dot(p) / det;
+                if u >= 0. && v > 0. && u + v <= 1. {
+                    frame.get_pixel_mut(x, y).blend(&Rgba(color));
+                }
             }
         }
     });

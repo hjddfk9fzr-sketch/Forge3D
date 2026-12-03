@@ -85,6 +85,7 @@ impl Project {
             kind: BodyKind::Character,
             size: [0.65, 0.92],
             jump_speed: 9.,
+            ..Body::default()
         });
         player.sprite2d = Some(sprite(2, 4, [1.3, 1.35]));
         let player = scene.add_object(player)?;

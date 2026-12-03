@@ -96,7 +96,7 @@ fn write_game(
             // Upgrade the pins produced by our older templates in the exported copy only.
             let manifest=code.join("Cargo.toml");
             let mut text=fs::read_to_string(&manifest)?;
-            for generation in ["1.6.0","1.7.0","1.8.0","1.9.0","2.0.0"] {
+            for generation in ["1.6.0","1.7.0","1.8.0","1.9.0","2.0.0","2.1.0"] {
                 let old=format!("forge-api = {{ version = \"={generation}\", path = \"../engine\" }}");
                 let new=format!("forge-api = {{ version = \"={}\", path = \"../engine\" }}",env!("CARGO_PKG_VERSION"));
                 text=text.lines().map(|line| if line.trim()==old {new.as_str()}else{line}).collect::<Vec<_>>().join("\n")+"\n";
@@ -110,6 +110,10 @@ fn write_game(
         fs::create_dir(directory.join("assets"))?;
         fs::create_dir_all(directory.join("android/src/main"))?;
         fs::write(directory.join("Cargo.toml"), cargo)?;
+        let lock = include_str!("../templates/game.lock")
+            .replace("FORGE_API_VERSION",env!("CARGO_PKG_VERSION"))
+            .replace("FORGE_GAME_VERSION",&app.version);
+        fs::write(directory.join("Cargo.lock"),lock)?;
         fs::write(
             directory.join("README.md"),
             include_str!("../templates/game-readme.md"),
@@ -128,6 +132,8 @@ fn write_game(
         )?;
         fs::create_dir(directory.join("src/canvas2d"))?;
         fs::write(directory.join("src/canvas2d.rs"),include_str!("canvas2d.rs"))?;
+        fs::write(directory.join("src/canvas2d/rigid.rs"),include_str!("canvas2d/rigid.rs"))?;
+        fs::write(directory.join("src/canvas2d/effects.rs"),include_str!("canvas2d/effects.rs"))?;
         fs::write(directory.join("src/canvas2d/physics.rs"),include_str!("canvas2d/physics.rs"))?;
         fs::write(directory.join("src/runtime.rs"), include_str!("runtime.rs"))?;
         fs::write(

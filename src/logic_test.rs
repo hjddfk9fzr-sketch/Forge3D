@@ -1,5 +1,5 @@
 use crate::{
-    controls::{InputControls, Key},
+    controls::{Action, InputControls, Key},
     game::GamePlayback,
     visual_logic::Value,
 };
@@ -14,6 +14,8 @@ enum Step {
         frames: NonZeroU32,
         #[serde(default)]
         movement: [f32; 2],
+        #[serde(default)]
+        action: Option<Action>,
     },
     Press {
         key: Key,
@@ -48,10 +50,16 @@ fn tick(play: &mut GamePlayback, movement: Vec2, controls: &InputControls) -> Re
 impl Step {
     fn execute(self, play: &mut GamePlayback) -> Result<(), String> {
         match self {
-            Self::Tick { frames, movement } => {
-                let input = InputControls::default();
+            Self::Tick {
+                frames,
+                movement,
+                action,
+            } => {
+                let mut input = InputControls::default();
+                input.actions.extend(action);
                 for _ in 0..frames.get() {
                     tick(play, movement.into(), &input)?;
+                    input.actions.clear();
                 }
             }
             Self::Press { key } => {

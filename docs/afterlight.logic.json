@@ -1,0 +1,13 @@
+[
+  {"op":"expect_scene","id":"menu"},
+  {"op":"button","id":"start"},
+  {"op":"expect_scene","id":"yard"},
+  {"op":"tick","frames":72,"movement":[1,0]},
+  {"op":"tick","frames":102,"movement":[1,0],"action":"jump"},
+  {"op":"tick","frames":99,"movement":[1,0],"action":"jump"},
+  {"op":"expect_scene","id":"bridge"},
+  {"op":"tick","frames":117,"movement":[1,0]},
+  {"op":"tick","frames":79,"movement":[1,0],"action":"jump"},
+  {"op":"tick","frames":82,"movement":[1,0],"action":"jump"},
+  {"op":"expect_scene","id":"finish"}
+]
