@@ -1,0 +1,45 @@
+[
+  {
+    "op": "expect_scene",
+    "id": "ridge"
+  },
+  {
+    "op": "tick",
+    "frames": 60
+  },
+  {
+    "op": "expect_rotation",
+    "object": 6,
+    "degrees": [
+      0,
+      60,
+      0
+    ],
+    "tolerance": 0.02
+  },
+  {
+    "op": "tick",
+    "frames": 122
+  },
+  {
+    "op": "expect_variable",
+    "name": "acquired",
+    "value": {
+      "type": "bool",
+      "value": false
+    }
+  },
+  {
+    "op": "tick",
+    "frames": 1,
+    "action": "interact"
+  },
+  {
+    "op": "expect_variable",
+    "name": "acquired",
+    "value": {
+      "type": "bool",
+      "value": true
+    }
+  }
+]

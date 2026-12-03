@@ -13,7 +13,7 @@ impl Project {
         scene.application.title = scene.title.clone();
         scene.application.identifier = "org.forge3d.ridgesignal".into();
         scene.application.version = env!("CARGO_PKG_VERSION").into();
-        scene.application.version_code = 240;
+        scene.application.version_code = 245;
         scene.objects[0].rotation[2] = 10.;
         let actor = &mut scene.objects[1];
         actor.name = "Ridge surveyor".into();
@@ -116,6 +116,17 @@ impl Project {
                     text: "Ridge Signal   |   Interact to skip the camera sequence".into(),
                 },
             });
+        let mut vane = Object::new("Beacon rotor", Shape::Cube);
+        vane.parent = Some(beacon);
+        vane.position = [0., 0.6, 0.];
+        vane.scale = [1.6, 0.12, 0.24];
+        vane.modifiers.push(crate::modifier::Modifier {
+            enabled: true,
+            behavior: crate::modifier::Behavior::Rotate {
+                degrees_per_second: [0., 60., 0.],
+            },
+        });
+        scene.add_object(vane)?;
         Self::new("ridge", &scene)
     }
 }

@@ -97,7 +97,7 @@ fn edit(
     project: Option<&OpenProject>,
 ) -> bool {
     if schema.fields.iter().any(|f| !f.key.is_empty()) && !data.is_object() {
-        ui.colored_label(egui::Color32::LIGHT_RED, "Expected an object.");
+        ui.colored_label(ui.visuals().error_fg_color, "Expected an object.");
         if ui.button("Reset component").clicked() {
             *data = schema.default_value();
             return true;
@@ -115,7 +115,7 @@ fn edit(
         |s| project.map_or(s == "main", |p| p.project.scenes().any(|(id, _)| id == s)),
         |s| project.is_some_and(|p| p.project.prefabs().any(|id| id == s)),
     ) {
-        ui.colored_label(egui::Color32::LIGHT_RED, error);
+        ui.colored_label(ui.visuals().error_fg_color, error);
         if ui.small_button("Reset component").clicked() {
             *data = schema.default_value();
             changed = true;

@@ -162,6 +162,8 @@ pub struct Object {
     pub rotation: [f32; 3],
     pub scale: [f32; 3],
     pub visible: bool,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub modifiers: Vec<crate::modifier::Modifier>,
     pub spin: f32,
     pub speed: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +226,7 @@ impl Object {
             rotation: [0.; 3],
             scale: [1.; 3],
             visible: true,
+            modifiers: Vec::new(),
             spin: 0.,
             speed: 0.,
             script: None,
@@ -884,6 +887,9 @@ fn on_event(object, event) {
         }
         let mut ids = HashSet::new();
         for object in &self.objects {
+            if object.modifiers.len()>64 || object.modifiers.iter().any(|m|!m.behavior.valid()){
+                return Err(format!("Invalid modifier stack on {}",object.name));
+            }
             if object.light.as_ref().is_some_and(|light| !light.validate())
                 || object
                     .surface
@@ -1894,6 +1900,7 @@ impl Playback {
         }
         self.scripts
             .step(&mut self.scene, &input, dt, &mut self.script_errors);
+        for object in &mut self.scene.objects { crate::modifier::step(object, dt); }
         self.steering.update(&mut self.scene, dt);
         let physics_started = std::time::Instant::now();
         let events = if self.scene.canvas2d.is_some() {

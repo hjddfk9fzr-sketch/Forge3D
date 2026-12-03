@@ -1,4 +1,4 @@
-use super::{editor_camera, Command, TransformTool, HEADER, LINE, TRANSFORM_TOOLS};
+use super::{editor_camera, Command, TransformTool, TRANSFORM_TOOLS};
 use egui_macroquad::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
 };
@@ -33,8 +33,8 @@ impl Gizmo {
             ui.painter().rect(
                 panel,
                 6.,
-                HEADER,
-                Stroke::new(1_f32, LINE),
+                ui.visuals().faint_bg_color,
+                Stroke::new(1_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
                 StrokeKind::Inside,
             );
         }
@@ -67,7 +67,7 @@ impl Gizmo {
             ui.painter().add(Shape::convex_polygon(
                 face.corners.to_vec(),
                 color,
-                Stroke::new(1_f32, HEADER),
+                Stroke::new(1_f32, ui.visuals().faint_bg_color),
             ));
             if face.depth > 0.31 {
                 ui.painter().text(

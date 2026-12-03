@@ -1,4 +1,4 @@
-use super::{Action, Browser, ACCENT, HEADER, MUTED, PANEL};
+use super::{Action, Browser, Theme};
 use egui_macroquad::egui::{self, RichText};
 use forge3d::workspace::EXTENSION;
 use std::{
@@ -18,6 +18,7 @@ enum Tab {
 
 pub(super) enum Choice {
     Resume,
+    Theme(Theme),
     Launch(Action, Option<PathBuf>),
 }
 
@@ -138,11 +139,11 @@ impl Hub {
         self.poll_discovery(ctx);
         let mut choice = None;
         egui::TopBottomPanel::top("hub-header")
-            .frame(egui::Frame::new().fill(HEADER).inner_margin(18))
+            .frame(egui::Frame::new().fill(ctx.style().visuals.faint_bg_color).inner_margin(12))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("FORGE3D").size(24.).strong().color(ACCENT));
-                    ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(MUTED));
+                    ui.label(RichText::new("FORGE3D").size(24.).strong().color(ui.visuals().hyperlink_color));
+                    ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(ui.visuals().weak_text_color()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if can_resume && ui.button("Back to editor").clicked() {
                             choice = Some(Choice::Resume);
@@ -150,18 +151,30 @@ impl Hub {
                     });
                 });
             });
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(24))
-            .show(ctx, |ui| {
-                ui.set_max_width(1024.);
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.tab, Tab::Projects, "My projects");
-                    ui.selectable_value(&mut self.tab, Tab::Templates, "Templates");
-                    ui.selectable_value(&mut self.tab, Tab::Browse, "Browse");
+        egui::SidePanel::left("hub-navigation").resizable(false)
+            .exact_width((ctx.available_rect().width()*0.19).clamp(104.,192.))
+            .frame(egui::Frame::new().fill(ctx.style().visuals.faint_bg_color).inner_margin(12))
+            .show(ctx,|ui|{
+                ui.vertical_centered_justified(|ui|{
+                    ui.selectable_value(&mut self.tab,Tab::Projects,"My projects");
+                    ui.selectable_value(&mut self.tab,Tab::Templates,"Templates");
+                    ui.selectable_value(&mut self.tab,Tab::Browse,"Browse files");
                 });
-                ui.add_space(12.);
+                ui.separator();
+                ui.menu_button("Appearance",|ui|{
+                    for (name,theme) in [("Dark",Theme::Dark),("Light",Theme::Light)]{
+                        if ui.selectable_label(ui.visuals().dark_mode==(theme==Theme::Dark),name).clicked(){
+                            choice=Some(Choice::Theme(theme));ui.close_menu();
+                        }
+                    }
+                });
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(20))
+            .show(ctx,|ui|{
+                ui.heading(match self.tab{Tab::Projects=>"My projects",Tab::Templates=>"Templates",Tab::Browse=>"Browse files"});
+                ui.add_space(8.);
                 if !self.message.is_empty() {
-                    ui.label(RichText::new(&self.message).color(MUTED));
+                    ui.label(RichText::new(&self.message).color(ui.visuals().weak_text_color()));
                 }
                 let selection = match self.tab {
                     Tab::Projects => self.projects_ui(ui),
@@ -213,7 +226,7 @@ impl Hub {
                         .unwrap_or("Project");
                     ui.push_id(index, |ui| {
                         egui::Frame::new()
-                            .fill(HEADER)
+                            .fill(ui.visuals().faint_bg_color)
                             .inner_margin(12)
                             .corner_radius(5)
                             .show(ui, |ui| {
@@ -249,7 +262,7 @@ impl Hub {
                                                     egui::Label::new(
                                                         RichText::new(path.display().to_string())
                                                             .small()
-                                                            .color(MUTED),
+                                                            .color(ui.visuals().weak_text_color()),
                                                     )
                                                     .truncate(),
                                                 )
@@ -292,7 +305,7 @@ impl Hub {
         ui.label(
             RichText::new(browser.directory.display().to_string())
                 .small()
-                .color(MUTED),
+                .color(ui.visuals().weak_text_color()),
         );
         if ui
             .add_enabled(
@@ -304,7 +317,7 @@ impl Hub {
             self.discover(browser.directory.clone());
         }
         if let Some(error) = &browser.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -417,7 +430,7 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
             ui.horizontal(|ui| {
                 for &(title, description, action) in row {
                     egui::Frame::new()
-                        .fill(HEADER)
+                        .fill(ui.visuals().faint_bg_color)
                         .corner_radius(6)
                         .inner_margin(14)
                         .show(ui, |ui| {
@@ -426,7 +439,7 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
                                 ui.label(RichText::new(title).size(17.).strong());
                                 ui.add_sized(
                                     [card_width, 38.],
-                                    egui::Label::new(RichText::new(description).color(MUTED))
+                                    egui::Label::new(RichText::new(description).color(ui.visuals().weak_text_color()))
                                         .wrap(),
                                 );
                                 if ui.button("Use template").clicked() {

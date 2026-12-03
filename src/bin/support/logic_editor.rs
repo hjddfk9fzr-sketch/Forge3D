@@ -33,7 +33,7 @@ impl Designer {
                 self.selected = scene.logic.rules.len() - 1;
             }
             if let Err(error) = scene.logic.validate(scene) {
-                ui.colored_label(Color32::LIGHT_RED, error);
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
         });
         let objects = &scene.objects;

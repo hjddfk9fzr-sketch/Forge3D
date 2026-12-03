@@ -1,5 +1,7 @@
 #[path = "support/level_editor.rs"]
 mod level_editor;
+#[path = "support/modifier_editor.rs"]
+mod modifier_editor;
 #[path = "support/timeline_editor.rs"]
 mod timeline_editor;
 #[path = "support/author_preview.rs"]
@@ -45,11 +47,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const PANEL: Color32 = Color32::from_rgb(31, 34, 39);
-const HEADER: Color32 = Color32::from_rgb(22, 24, 29);
-const LINE: Color32 = Color32::from_rgb(61, 66, 74);
-const ACCENT: Color32 = Color32::from_rgb(110, 222, 196);
-const MUTED: Color32 = Color32::from_rgb(153, 169, 195);
+#[path = "support/theme.rs"]
+mod theme;
+use theme::Theme;
 const UI_SCALES: [u16; 5] = [100, 125, 150, 175, 200];
 const DEFAULT_UI_SCALE: u16 = 125;
 
@@ -84,8 +84,8 @@ fn window() -> Conf {
 
 #[macroquad::main(window)]
 async fn main() {
-    egui_macroquad::cfg(configure_style);
     let mut editor = Editor::new();
+    egui_macroquad::cfg(|ctx|editor.theme.apply(ctx));
     let smoke = env::args_os().any(|value| value == "--window-smoke");
     let mut frames = 0;
     loop {
@@ -95,6 +95,14 @@ async fn main() {
         next_frame().await;
         if smoke {
             frames += 1;
+            if frames==2 || frames==5 {
+                if frames==2 {
+                    editor.open_project(Project::ridge_signal().expect("smoke project"),None).expect("open smoke project");
+                    editor.selected=Some(1);
+                }
+                editor.theme=if frames==2 {Theme::Light}else{Theme::Dark};
+                egui_macroquad::cfg(|ctx|editor.theme.apply(ctx));
+            }
             if frames == 8 {
                 println!("Forge3D editor rendered {frames} frames.");
                 macroquad::miniquad::window::quit();
@@ -125,24 +133,6 @@ fn ui_scale_path() -> Option<PathBuf> {
 fn editing_text(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| memory.focused())
         .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
-}
-
-fn configure_style(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
-    style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = PANEL;
-    style.visuals.window_fill = PANEL;
-    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 47, 54);
-    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(43, 47, 54);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(59, 67, 78);
-    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(59, 67, 78);
-    style.visuals.selection.bg_fill = Color32::from_rgb(43, 78, 79);
-    style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    style.visuals.window_stroke = egui::Stroke::new(1.0_f32, LINE);
-    style.spacing.interact_size.y = 22.;
-    style.spacing.item_spacing = egui::vec2(6., 4.);
-    ctx.set_style(style);
-    ctx.options_mut(|options| options.zoom_with_keyboard = false);
 }
 
 #[derive(Clone, Copy)]
@@ -372,7 +362,7 @@ fn dependency_list(
                 });
         }
         Err(error) => {
-            ui.colored_label(Color32::LIGHT_RED, error);
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
     }
 }
@@ -566,6 +556,7 @@ struct Editor {
     viewport: egui::Rect,
     pixels_per_point: f32,
     ui_scale: u16,
+    theme: Theme,
     ui_scale_path: Option<PathBuf>,
     path: Option<PathBuf>,
     dialog: Option<Dialog>,
@@ -646,6 +637,7 @@ impl Editor {
             viewport: egui::Rect::NOTHING,
             pixels_per_point: 1.,
             ui_scale,
+            theme:Theme::load(ui_scale_path.as_deref()),
             ui_scale_path,
             path: None,
             dialog: None,
@@ -688,6 +680,7 @@ impl Editor {
             let choice = self.hub.show(ctx, &mut self.browser, self.has_workspace);
             if self.dialog.is_none() {
                 match choice {
+                    Some(project_hub::Choice::Theme(theme)) => self.set_theme(ctx,theme),
                     Some(project_hub::Choice::Resume) => self.hub_visible = false,
                     Some(project_hub::Choice::Launch(action, path)) => {
                         self.launch_from_hub(action, path)
@@ -770,10 +763,10 @@ impl Editor {
         self.pixels_per_point = ctx.pixels_per_point();
         let playing = self.preview.is_some();
         egui::TopBottomPanel::top("main-menu")
-            .frame(compact_frame().fill(HEADER))
+            .frame(compact_frame(ctx).fill(ctx.style().visuals.faint_bg_color))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("FORGE3D").size(17.).strong().color(ACCENT));
+                    ui.label(RichText::new("FORGE3D").size(17.).strong().color(ui.visuals().hyperlink_color));
                     ui.separator();
                     ui.add_enabled_ui(!playing, |ui| {
                         ui.menu_button("File", |ui| {
@@ -820,6 +813,20 @@ impl Editor {
                         ui.menu_button("Project", |ui| self.project_menu(ui));
                     });
                     ui.menu_button("Workspace", |ui| {
+                        ui.menu_button("Appearance",|ui|{
+                            for (name,theme) in [("Dark",Theme::Dark),("Light",Theme::Light)]{
+                                if ui.selectable_label(self.theme==theme,name).clicked(){self.set_theme(ctx,theme);ui.close_menu()}
+                            }
+                        });
+                        ui.menu_button("Layout",|ui|{
+                            for (label,dock) in [("Scene editing",DockTab::Project),("Asset editing",DockTab::Assets),("Debugging",DockTab::Console),("Profiling",DockTab::Profiler)]{
+                                if ui.button(label).clicked(){
+                                    self.dock=dock;self.focus_viewport=false;self.show_project=true;
+                                    self.show_hierarchy=true;self.show_inspector=dock!=DockTab::Profiler;ui.close_menu();
+                                }
+                            }
+                        });
+                        ui.separator();
                         ui.checkbox(&mut self.focus_viewport, "Focus viewport");
                         ui.checkbox(&mut self.show_hierarchy, "Hierarchy");
                         ui.checkbox(&mut self.show_inspector, "Inspector");
@@ -931,6 +938,115 @@ impl Editor {
                             });
                     });
                     ui.separator();
+                    ui.label(egui::RichText::new(&self.scene.title).color(ui.visuals().weak_text_color()));
+                });
+            });
+        let playing = self.preview.is_some();
+        egui::TopBottomPanel::bottom("status")
+            .frame(compact_frame(ctx).fill(ctx.style().visuals.faint_bg_color))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&self.status).small().color(ui.visuals().weak_text_color()))
+                            .truncate(),
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "{} objects  ·  {} models",
+                            self.scene.objects.len(),
+                            self.scene.models.len()
+                        ))
+                        .small(),
+                    );
+                    if !playing {
+                        ui.label(
+                            RichText::new(if self.scene.canvas2d.is_some() {
+                                "WASD Pan  ·  MMB Pan  ·  Wheel Zoom"
+                            } else {
+                                "WASD Fly  ·  RMB Look  ·  Alt+RMB Orbit  ·  Wheel Zoom"
+                            })
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                    }
+                });
+            });
+
+        let panel_limit = ctx.available_rect().width()
+            / if self.show_hierarchy && self.show_inspector {
+                3.
+            } else {
+                2.
+            };
+        if self.show_hierarchy && !self.focus_viewport {
+            let max_width = panel_limit.min(350.);
+            let panel = if self.swap_docks {
+                egui::SidePanel::right("hierarchy-right")
+            } else {
+                egui::SidePanel::left("hierarchy")
+            };
+            panel
+                .default_width(max_width.min(254.))
+                .width_range(max_width.min(182.)..=max_width)
+                .frame(panel_frame(ctx))
+                .show(ctx, |ui| self.hierarchy(ui, playing));
+        }
+        if self.show_inspector && !self.focus_viewport {
+            let max_width = panel_limit.min(410.);
+            let panel = if self.swap_docks {
+                egui::SidePanel::left("inspector-left")
+            } else {
+                egui::SidePanel::right("inspector")
+            };
+            panel
+                .default_width(max_width.min(312.))
+                .width_range(max_width.min(220.)..=max_width)
+                .frame(panel_frame(ctx))
+                .show(ctx, |ui| self.inspector(ui, playing));
+        }
+
+        if self.show_project && !self.focus_viewport {
+            egui::TopBottomPanel::bottom("project-browser")
+                .resizable(true)
+                .default_height(185.)
+                .height_range(110.0..=400.0)
+                .frame(panel_frame(ctx))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.dock, DockTab::Project, "Project");
+                        ui.selectable_value(&mut self.dock, DockTab::Assets, "Assets");
+                        ui.selectable_value(&mut self.dock, DockTab::Console, "Console");
+                        ui.selectable_value(&mut self.dock, DockTab::Profiler, "Profiler");
+                    });
+                    ui.separator();
+                    match self.dock {
+                        DockTab::Project => self.project_browser(ui, playing),
+                        DockTab::Assets => self.assets(ui, playing),
+                        DockTab::Console => self.console_panel(ui),
+                        DockTab::Profiler => self.profiler.show(ui, self.rust_preview.is_some()),
+                    }
+                });
+        }
+        egui::TopBottomPanel::top("viewport-tools")
+            .frame(compact_frame(ctx).fill(ctx.style().visuals.faint_bg_color))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .selectable_label(self.preview.is_none(), "Scene")
+                        .clicked()
+                        && self.preview.is_some()
+                    {
+                        self.command(Command::Play);
+                    }
+                    if ui
+                        .selectable_label(self.preview.is_some(), "Game")
+                        .clicked()
+                        && self.preview.is_none()
+                    {
+                        self.command(Command::Play);
+                    }
+                    ui.separator();
                     if ui
                         .button(
                             RichText::new(
@@ -941,7 +1057,7 @@ impl Editor {
                                 },
                             )
                             .strong()
-                            .color(ACCENT),
+                            .color(ui.visuals().hyperlink_color),
                         )
                         .on_hover_text("F5")
                         .clicked()
@@ -967,113 +1083,6 @@ impl Editor {
                         .clicked()
                     {
                         self.command(Command::Step);
-                    }
-                });
-            });
-        let playing = self.preview.is_some();
-        egui::TopBottomPanel::bottom("status")
-            .frame(compact_frame().fill(HEADER))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(&self.status).small().color(MUTED))
-                            .truncate(),
-                    );
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!(
-                            "{} objects  ·  {} models",
-                            self.scene.objects.len(),
-                            self.scene.models.len()
-                        ))
-                        .small(),
-                    );
-                    if !playing {
-                        ui.label(
-                            RichText::new(if self.scene.canvas2d.is_some() {
-                                "WASD Pan  ·  MMB Pan  ·  Wheel Zoom"
-                            } else {
-                                "WASD Fly  ·  RMB Look  ·  Alt+RMB Orbit  ·  Wheel Zoom"
-                            })
-                            .small()
-                            .color(MUTED),
-                        );
-                    }
-                });
-            });
-
-        let panel_limit = ctx.available_rect().width()
-            / if self.show_hierarchy && self.show_inspector {
-                3.
-            } else {
-                2.
-            };
-        if self.show_hierarchy && !self.focus_viewport {
-            let max_width = panel_limit.min(350.);
-            let panel = if self.swap_docks {
-                egui::SidePanel::right("hierarchy-right")
-            } else {
-                egui::SidePanel::left("hierarchy")
-            };
-            panel
-                .default_width(max_width.min(254.))
-                .width_range(max_width.min(182.)..=max_width)
-                .frame(panel_frame())
-                .show(ctx, |ui| self.hierarchy(ui, playing));
-        }
-        if self.show_inspector && !self.focus_viewport {
-            let max_width = panel_limit.min(410.);
-            let panel = if self.swap_docks {
-                egui::SidePanel::left("inspector-left")
-            } else {
-                egui::SidePanel::right("inspector")
-            };
-            panel
-                .default_width(max_width.min(312.))
-                .width_range(max_width.min(220.)..=max_width)
-                .frame(panel_frame())
-                .show(ctx, |ui| self.inspector(ui, playing));
-        }
-
-        if self.show_project && !self.focus_viewport {
-            egui::TopBottomPanel::bottom("project-browser")
-                .resizable(true)
-                .default_height(185.)
-                .height_range(110.0..=400.0)
-                .frame(panel_frame())
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.dock, DockTab::Project, "Project");
-                        ui.selectable_value(&mut self.dock, DockTab::Assets, "Assets");
-                        ui.selectable_value(&mut self.dock, DockTab::Console, "Console");
-                        ui.selectable_value(&mut self.dock, DockTab::Profiler, "Profiler");
-                    });
-                    ui.separator();
-                    match self.dock {
-                        DockTab::Project => self.project_browser(ui, playing),
-                        DockTab::Assets => self.assets(ui, playing),
-                        DockTab::Console => self.console_panel(ui),
-                        DockTab::Profiler => self.profiler.show(ui, self.rust_preview.is_some()),
-                    }
-                });
-        }
-        egui::TopBottomPanel::top("viewport-tools")
-            .frame(compact_frame().fill(HEADER))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .selectable_label(self.preview.is_none(), "Scene")
-                        .clicked()
-                        && self.preview.is_some()
-                    {
-                        self.command(Command::Play);
-                    }
-                    if ui
-                        .selectable_label(self.preview.is_some(), "Game")
-                        .clicked()
-                        && self.preview.is_none()
-                    {
-                        self.command(Command::Play);
                     }
                     ui.separator();
                     if self.preview.is_none() {
@@ -1366,7 +1375,7 @@ impl Editor {
                     ui.monospace(event);
                 }
                 for error in &self.script_errors {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 if let Some(report) = &self.build_report {
                     ui.label(format!("Build {} · {}", report.state, report.stage.label()));
@@ -1374,7 +1383,7 @@ impl Editor {
                         ui.monospace(artifact.display().to_string());
                     }
                     if let Some(error) = &report.error {
-                        ui.colored_label(Color32::LIGHT_RED, error);
+                        ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                     if !report.stdout.is_empty() {
                         ui.monospace(&report.stdout);
@@ -1384,6 +1393,13 @@ impl Editor {
                     }
                 }
             });
+    }
+
+    fn set_theme(&mut self,ctx:&egui::Context,theme:Theme){
+        self.theme=theme;theme.apply(ctx);
+        if let Some(path)=&self.ui_scale_path{
+            if let Err(e)=theme.save(path){self.status=format!("Could not save theme: {e}")}
+        }
     }
 
     fn set_ui_scale(&mut self, scale: u16) {
@@ -1413,7 +1429,7 @@ impl Editor {
             ui.label(
                 RichText::new(self.browser.directory.display().to_string())
                     .small()
-                    .color(MUTED),
+                    .color(ui.visuals().weak_text_color()),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut self.browser.filter)
@@ -1422,7 +1438,7 @@ impl Editor {
             );
         });
         if let Some(error) = &self.browser.error {
-            ui.colored_label(Color32::LIGHT_RED, error);
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
         let filter = self.browser.filter.to_lowercase();
         egui::ScrollArea::vertical()
@@ -1449,7 +1465,7 @@ impl Editor {
                                         entry.kind
                                     })
                                     .small()
-                                    .color(MUTED),
+                                    .color(ui.visuals().weak_text_color()),
                                 ),
                             );
                             ui.add_enabled(
@@ -1588,7 +1604,7 @@ impl Editor {
                 self.scene.title,
                 if self.has_unsaved_changes() { " *" } else { "" }
             ))
-            .color(MUTED),
+            .color(ui.visuals().weak_text_color()),
         );
         ui.add_enabled_ui(!playing, |ui| {
             ui.separator();
@@ -1620,7 +1636,7 @@ impl Editor {
                         let label = RichText::new(&object.name).color(if object.visible {
                             ui.visuals().text_color()
                         } else {
-                            MUTED
+                            ui.visuals().weak_text_color()
                         });
                         let id = object.id;
                         let has_children = parents.contains(&id);
@@ -1647,7 +1663,7 @@ impl Editor {
                             let (icon, _) =
                                 ui.allocate_exact_size(egui::vec2(12., 14.), egui::Sense::hover());
                             let c = icon.center();
-                            let ink = if object.visible { ACCENT } else { MUTED };
+                            let ink = if object.visible { ui.visuals().hyperlink_color } else { ui.visuals().weak_text_color() };
                             let pen = egui::Stroke::new(1.3_f32, ink);
                             match object.shape {
                                 Shape::Sphere => {
@@ -1815,7 +1831,7 @@ impl Editor {
                                 "Model formats: {}",
                                 import::model_extensions().collect::<Vec<_>>().join(", ")
                             ))
-                            .color(MUTED),
+                            .color(ui.visuals().weak_text_color()),
                         );
                     }
                     for i in 0..self.scene.models.len() {
@@ -1935,6 +1951,7 @@ impl Editor {
                     if let Some(index) = self.selected {
                         ui.separator();
                         let object = &mut self.scene.objects[index];
+                        self.dirty |= modifier_editor::show(ui, object);
                         component_editor::show(ui, object, self.project.as_ref(), &self.schemas);
                         let id = object.id;
                         let mut follows = self.scene.camera_controller == Some(id);
@@ -2137,6 +2154,7 @@ impl Editor {
                     Shape::Model(index) => self.scene.models.get(index),
                     _ => None,
                 };
+                self.dirty |= modifier_editor::show(ui, object);
                 rendering_inspector(ui, object, model);
                 self.dirty |=
                     component_editor::show(ui, object, self.project.as_ref(), &self.schemas);
@@ -2243,7 +2261,7 @@ impl Editor {
                 ui.label(
                     RichText::new("Shared source · affects all linked objects")
                         .small()
-                        .color(MUTED),
+                        .color(ui.visuals().weak_text_color()),
                 );
             }
             let (edit, detach) = ui
@@ -3360,7 +3378,7 @@ impl Editor {
                     application_inspector(ui, &mut dialog.application);
                 }
                 if let Some(error) = &dialog.error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 let discarding = self.has_unsaved_changes()
                     && matches!(
@@ -3373,7 +3391,7 @@ impl Editor {
                             | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::RidgeDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                     );
                 if discarding {
-                    ui.colored_label(Color32::YELLOW, "This will discard unsaved changes.");
+                    ui.colored_label(ui.visuals().warn_fg_color, "This will discard unsaved changes.");
                 }
                 submit = ui
                     .button(if discarding {
@@ -4112,19 +4130,19 @@ fn physics_inspector(ui: &mut egui::Ui, object: &mut Object, static_model: bool)
         });
 }
 
-fn compact_frame() -> egui::Frame {
-    panel_frame().inner_margin(egui::Margin::symmetric(10, 5))
+fn compact_frame(ctx:&egui::Context) -> egui::Frame {
+    panel_frame(ctx).inner_margin(egui::Margin::symmetric(10, 5))
 }
 
-fn panel_frame() -> egui::Frame {
+fn panel_frame(ctx:&egui::Context) -> egui::Frame {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, LINE))
+        .fill(ctx.style().visuals.panel_fill)
+        .stroke(egui::Stroke::new(1.0_f32, ctx.style().visuals.widgets.noninteractive.bg_stroke.color))
         .inner_margin(8.)
 }
 
 fn section(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(16.).strong());
+    ui.label(RichText::new(text).size(15.).strong().color(ui.visuals().strong_text_color()));
 }
 
 fn vector(ui: &mut egui::Ui, label: &str, components: &mut [f32; 3], speed: f32) -> bool {

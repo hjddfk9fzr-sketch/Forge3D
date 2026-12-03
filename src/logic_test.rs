@@ -26,6 +26,11 @@ enum Step {
     WaitScene {
         id: String,
     },
+    ExpectRotation {
+        object: u64,
+        degrees: [f32; 3],
+        tolerance: f32,
+    },
     ExpectScene {
         id: String,
     },
@@ -84,6 +89,25 @@ impl Step {
                     }
                     tick(play, Vec2::ZERO, &InputControls::default())?;
                     std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            Self::ExpectRotation {
+                object,
+                degrees,
+                tolerance,
+            } => {
+                let scene = play.scene();
+                let actual = scene.objects[scene.object_index(object)?].rotation;
+                if !tolerance.is_finite()
+                    || tolerance < 0.
+                    || !actual
+                        .into_iter()
+                        .zip(degrees)
+                        .all(|(a, b)| ((a - b + 180.).rem_euclid(360.) - 180.).abs() <= tolerance)
+                {
+                    return Err(format!(
+                        "object {object} rotation {actual:?}, expected {degrees:?} ±{tolerance}"
+                    ));
                 }
             }
             Self::ExpectScene { id } if play.current() != id => {

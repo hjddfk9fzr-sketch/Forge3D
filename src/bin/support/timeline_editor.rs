@@ -194,13 +194,13 @@ impl Editor {
                     .collect();
                 ui.painter().add(egui::Shape::line(
                     points,
-                    egui::Stroke::new(1.5_f32, egui::Color32::LIGHT_BLUE),
+                    egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color),
                 ));
                 let x = r.left() + self.frame as f32 / t.frames as f32 * r.width();
                 ui.painter().vline(
                     x,
                     r.y_range(),
-                    egui::Stroke::new(1_f32, egui::Color32::WHITE),
+                    egui::Stroke::new(1_f32, ui.visuals().text_color()),
                 );
                 let mut remove = false;
                 if let Some(k) = c.keys.iter_mut().find(|k| k.frame == self.frame) {

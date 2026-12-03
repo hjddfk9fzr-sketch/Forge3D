@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "forge3d"
-version = "2.4.0"
+version = "2.4.5"
 dependencies = [
  "base64 0.22.1",
  "command-group",

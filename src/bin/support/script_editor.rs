@@ -62,7 +62,7 @@ impl ScriptEditor {
         });
         ui.separator();
         let mut layouter =
-            |ui: &egui::Ui, text: &str, _: f32| ui.fonts(|fonts| fonts.layout_job(highlight(text)));
+            |ui: &egui::Ui, text: &str, _: f32| ui.fonts(|fonts| fonts.layout_job(highlight(text,ui.visuals().dark_mode)));
         let font = FontId::monospace(14.);
         egui::ScrollArea::both()
             .id_salt("script-source")
@@ -105,14 +105,14 @@ impl ScriptEditor {
                 ui.colored_label(Color32::LIGHT_GREEN, "Script compiled");
             }
             Some(Err(error)) => {
-                ui.colored_label(Color32::LIGHT_RED, error);
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
             None => {}
         }
     }
 }
 
-fn highlight(text: &str) -> LayoutJob {
+fn highlight(text: &str,dark:bool) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     let mut rest = text;
@@ -175,7 +175,7 @@ fn highlight(text: &str) -> LayoutJob {
         job.append(
             &rest[..end],
             0.,
-            TextFormat::simple(FontId::monospace(14.), color),
+            TextFormat::simple(FontId::monospace(14.), if dark{color}else{Color32::from_rgb(color.r().saturating_sub(112),color.g().saturating_sub(112),color.b().saturating_sub(112))}),
         );
         rest = &rest[end..];
     }
