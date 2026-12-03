@@ -1,0 +1,12 @@
+[
+  {"op":"expect_scene","id":"vault"},
+  {"op":"tick","frames":1},
+  {"op":"tick","frames":150,"movement":[1,0]},
+  {"op":"expect_variable","name":"cells","value":{"type":"integer","value":1}},
+  {"op":"button","id":"pause"},
+  {"op":"button","id":"resume"},
+  {"op":"press","key":"e"},
+  {"op":"expect_variable","name":"door-open","value":{"type":"bool","value":true}},
+  {"op":"tick","frames":72,"movement":[1,0]},
+  {"op":"expect_variable","name":"complete","value":{"type":"bool","value":true}}
+]

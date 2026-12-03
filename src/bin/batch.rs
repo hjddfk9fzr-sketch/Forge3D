@@ -1,3 +1,6 @@
+#[path = "support/logic_test.rs"]
+mod logic_test;
+
 use forge3d::{
     compatibility, export,
     game::Game,
@@ -41,6 +44,9 @@ fn run() -> Result<(), String> {
                 serde_json::to_string(&compatibility::info()).map_err(|error| error.to_string())?
             );
             Ok(())
+        }
+        (Some("logic-test"), [_, source, scenario]) => {
+            logic_test::run(load_game(Path::new(source))?, Path::new(scenario))
         }
         (Some("validate"), [_, path]) => {
             let game = load_game(Path::new(path))?;
@@ -242,6 +248,7 @@ fn run() -> Result<(), String> {
         }
         _ => Err("Usage: forge3d-batch COMMAND
   --version | info | validate SCENE_OR_PROJECT
+  logic-test SCENE_OR_PROJECT SCENARIO.json
   demo SCENE | migrate INPUT OUTPUT
   campaign-demo PROJECT | project-demo PROJECT | project-new SCENE PROJECT
   project-add PROJECT ID SCENE | project-ui PROJECT ID UI_JSON

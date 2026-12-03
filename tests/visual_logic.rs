@@ -210,3 +210,37 @@ fn one_shot_timer_and_animation_marker_fire_from_the_same_graph() {
     assert_eq!(play.variables()["pulses"], Value::Integer(11));
     assert_eq!(play.logic_trace(), ["marker"]);
 }
+
+#[test]
+fn batch_logic_test_runs_relay_vault_and_identifies_failed_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Vault.forge-project.json");
+    Project::relay_vault().unwrap().save(&path, false).unwrap();
+    let run = |scenario: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_forge3d-batch"))
+            .arg("logic-test")
+            .arg(&path)
+            .arg(scenario)
+            .output()
+            .unwrap()
+    };
+    let example =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/relay-vault.logic.json");
+    let result = run(&example);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let failure = temp.path().join("failure.json");
+    std::fs::write(
+        &failure,
+        r#"[{"op":"tick","frames":1},{"op":"expect_scene","id":"missing"}]"#,
+    )
+    .unwrap();
+    let result = run(&failure);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("step 2 in scene 'vault': expected scene 'missing'"));
+}
