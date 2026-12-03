@@ -139,3 +139,175 @@ fn mesh_rejects_moving_bodies_and_missing_models() {
         .unwrap_err()
         .contains("static imported model"));
 }
+
+#[test]
+fn lift_hall_replans_and_both_agents_change_floors() {
+    let game = Project::signal_foundry().unwrap().game(None).unwrap();
+    forge3d::logic_test::run(
+        GamePlayback::new(game).unwrap(),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/foundry.logic.json"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn continuous_body_and_shape_sweeps_stop_at_thin_wall() {
+    use forge3d::{
+        physics::SweepShape,
+        runtime::{Object, Shape},
+    };
+    let mut scene = Scene::empty();
+    scene.gravity = [0.; 3];
+    let mut wall = Object::new("Stop", Shape::Cube);
+    wall.scale = [0.05, 3., 3.];
+    let wall_id = scene
+        .add_object({
+            wall.body = Some(Body::default());
+            wall
+        })
+        .unwrap();
+    let mut cart = Object::new("Fast bearing", Shape::Sphere);
+    cart.position = [-3., 0., 0.];
+    cart.body = Some(Body {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Sphere,
+        size: [0.2; 3],
+        initial_velocity: [600., 0., 0.],
+        ..Default::default()
+    });
+    let id = scene.add_object(cart).unwrap();
+    let mut play = Playback::new(scene).unwrap();
+    for shape in [SweepShape::Sphere(0.25), SweepShape::Box([0.5; 3])] {
+        let hit = play
+            .sweep(shape, [-2., 0., 0.], [5., 0., 0.], Some(id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.object_id, wall_id);
+        assert!((hit.distance - 1.725).abs() < 0.005);
+        assert!(hit.normal[0] < -0.99);
+    }
+    for _ in 0..15 {
+        play.tick(Vec2::ZERO, 1. / 60.);
+    }
+    assert!(play.scene().objects[1].position[0] < 0.);
+}
+
+#[test]
+fn slider_stops_at_world_limit_and_terrain_survives_project_save() {
+    use forge3d::{
+        level_tools,
+        physics::{Joint, JointKind},
+        runtime::{Object, Shape},
+    };
+    let mut scene = Scene::empty();
+    let mut lift = Object::new("Slider", Shape::Cube);
+    lift.position = [2., 4., 0.];
+    lift.body = Some(Body {
+        kind: BodyKind::Dynamic,
+        joint: Some(Joint {
+            kind: JointKind::Slider,
+            anchor: lift.position,
+            axis: [0., 1., 0.],
+            limits: [-1., 1.],
+        }),
+        ..Default::default()
+    });
+    scene.add_object(lift).unwrap();
+    let mut play = Playback::new(scene.clone()).unwrap();
+    for _ in 0..180 {
+        play.tick(Vec2::ZERO, 1. / 60.);
+    }
+    let [x, y, z] = play.scene().objects[0].position;
+    assert!(
+        (x - 2.).abs() < 0.001 && z.abs() < 0.001 && (y - 3.).abs() < 0.02,
+        "{x} {y} {z}"
+    );
+    let grid = level_tools::terrain(&mut scene, [0.; 3], 8, 1.).unwrap();
+    level_tools::sculpt(&mut scene, grid, [0.; 3], 2., 1.5).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Terrain.forge-project.json");
+    Project::new("terrain", &scene)
+        .unwrap()
+        .save(&path, false)
+        .unwrap();
+    let scene = Project::load(&path).unwrap().scene("terrain").unwrap();
+    let hit = forge3d::physics::surface_ray(&scene, [0., 5., 0.], [0., -1., 0.], None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.object_id, grid);
+    assert!((hit.point[1] - 1.5).abs() < 0.001);
+}
+
+#[test]
+fn gate_changes_upper_deck_route_and_joint_respects_anchor() {
+    let game = Project::signal_foundry()
+        .unwrap()
+        .game(Some("annex"))
+        .unwrap();
+    let run = |close: bool| {
+        let mut play = GamePlayback::new(game.clone()).unwrap();
+        let mut crossing = None;
+        let mut swings = false;
+        for i in 0..800 {
+            if close && i == 54 {
+                play.ui_action("close").unwrap();
+            }
+            play.tick(Vec2::ZERO, 1. / 60.);
+            let robot = play
+                .scene()
+                .objects
+                .iter()
+                .find(|o| o.name == "Lift technician")
+                .unwrap();
+            let [x, y, z] = robot.position;
+            if y > 3. && x.abs() < 0.3 {
+                crossing = Some(z);
+            }
+            let arm = play
+                .scene()
+                .objects
+                .iter()
+                .find(|o| o.name == "Inspection pendulum")
+                .unwrap();
+            let offset = macroquad::prelude::Vec3::from_array(arm.position)
+                - macroquad::prelude::vec3(4.6, 2.6, 2.);
+            assert!((offset.length() - 0.4f32.hypot(0.6)).abs() < 0.04);
+            swings |= arm.rotation[2].abs() > 1.;
+        }
+        assert!(swings);
+        crossing.unwrap()
+    };
+    assert!((run(false) - 0.25).abs() < 0.8);
+    assert!((run(true) - 0.25).abs() > 1.3);
+}
+
+#[test]
+fn opposing_technicians_pass_without_overlapping_on_the_same_deck() {
+    let mut scene = Project::signal_foundry().unwrap().scene("annex").unwrap();
+    let mut agents = scene.objects.iter_mut().filter(|o| o.nav_agent.is_some());
+    let a = agents.next().unwrap();
+    a.position = [-3.75, 0.55, 0.25];
+    a.nav_agent.as_mut().unwrap().goal = [3.75, 0., 0.25];
+    let b = agents.next().unwrap();
+    b.position = [3.75, 0.55, 0.25];
+    b.nav_agent.as_mut().unwrap().goal = [-3.75, 0., 0.25];
+    let mut play = Playback::new(scene).unwrap();
+    let mut nearest = 10_f32;
+    let mut finished = false;
+    for _ in 0..400 {
+        play.tick(Vec2::ZERO, 1. / 60.);
+        let mut agents = play
+            .scene()
+            .objects
+            .iter()
+            .filter(|o| o.nav_agent.is_some());
+        let a = agents.next().unwrap().position;
+        let b = agents.next().unwrap().position;
+        nearest = nearest.min((a[0] - b[0]).hypot(a[2] - b[2]));
+        finished |= a[0] > 3.5 && b[0] < -3.5;
+    }
+    assert!(
+        finished && nearest >= 0.59,
+        "finished={finished}, separation={nearest}"
+    );
+}

@@ -67,7 +67,7 @@ impl Project {
         scene.application.title = scene.title.clone();
         scene.application.identifier = "org.forge3d.signalfoundry".into();
         scene.application.version = env!("CARGO_PKG_VERSION").into();
-        scene.application.version_code = 190;
+        scene.application.version_code = 230;
         scene.camera = View {
             target: [0., 0., 0.],
             yaw: 0.,
@@ -266,6 +266,173 @@ impl Project {
                 ..Bake::default()
             },
         )?);
-        Self::new("foundry", &scene)
+        scene.presentation.widgets.push(button(
+            [0.72, 0.04, 0.25, 0.08],
+            "annex",
+            "Open lift hall",
+            UiKey::L,
+        ));
+        scene.logic.rules.push(ui_scene("annex", "annex"));
+        let mut project = Self::new("foundry", &scene)?;
+        project.add_scene("annex", &lift_hall(&scene)?)?;
+        Ok(project)
     }
+}
+
+fn ui_scene(button: &str, target: &str) -> crate::visual_logic::Rule {
+    use crate::visual_logic::*;
+    Rule {
+        id: format!("open-{target}"),
+        event: Event::Ui {
+            button: button.into(),
+        },
+        conditions: vec![],
+        actions: vec![Action::Scene { id: target.into() }],
+    }
+}
+
+fn lift_hall(original: &Scene) -> Result<Scene, String> {
+    use crate::physics::{BodyKind, Joint, JointKind};
+    use crate::visual_logic::{Action, Event, Rule, Value};
+    let mut scene = Scene::empty();
+    scene.application = original.application.clone();
+    scene.title = "Foundry lift hall".into();
+    scene.camera = View {
+        target: [0., 1.5, 0.],
+        yaw: 28.,
+        pitch: 25.,
+        distance: 16.,
+    };
+    for (name, y, color) in [
+        ("Lower deck", -0.15, [0.25, 0.39, 0.42, 1.]),
+        ("Upper deck", 2.85, [0.45, 0.34, 0.2, 1.]),
+    ] {
+        let mut floor = block(name, [0., y, 0.], [12., 0.3, 6.], color);
+        floor.body = Some(Body::default());
+        scene.add_object(floor)?;
+        scene.add_object(block(
+            "Transfer pad",
+            [-4.25, y + 0.16, 0.25],
+            [0.65, 0.02, 0.65],
+            [0.2, 0.75, 0.72, 1.],
+        ))?;
+    }
+    let mut gate = block(
+        "Retractable gate",
+        [0.25, 6., 0.25],
+        [0.5, 1.5, 2.5],
+        [0.85, 0.38, 0.13, 1.],
+    );
+    gate.body = Some(Body {
+        kind: BodyKind::Kinematic,
+        nav_blocker: true,
+        ..Body::default()
+    });
+    let gate = scene.add_object(gate)?;
+    for (name, start, goal, flag) in [
+        (
+            "Lift technician",
+            [2.25, 0.55, 0.25],
+            [4.25, 3., 0.25],
+            "upper-arrival",
+        ),
+        (
+            "Return technician",
+            [4.25, 3.55, -0.25],
+            [2.25, 0., -0.75],
+            "lower-arrival",
+        ),
+    ] {
+        let mut npc = Object::new(name, Shape::Sphere);
+        npc.position = start;
+        npc.scale = [0.6, 1., 0.6];
+        npc.speed = 2.;
+        npc.body = Some(Body {
+            layer: 1,
+            mask: 1 | (1 << 3),
+            size: [1., 1., 1.],
+            ..Body::character()
+        });
+        npc.nav_agent = Some(Agent { goal });
+        let actor = scene.add_object(npc)?;
+        let mut sensor = block(
+            flag,
+            [goal[0], goal[1] + 0.5, goal[2]],
+            [0.8, 1., 0.8],
+            [0.25, 0.8, 0.5, 1.],
+        );
+        sensor.visible = false;
+        sensor.body = Some(Body {
+            sensor: true,
+            layer: 3,
+            ..Body::default()
+        });
+        let sensor = scene.add_object(sensor)?;
+        scene
+            .logic
+            .variables
+            .insert(flag.into(), Value::Bool(false));
+        scene.logic.rules.push(Rule {
+            id: flag.into(),
+            event: Event::Contact {
+                object: sensor,
+                other: Some(actor),
+                sensor: true,
+                enter: true,
+            },
+            conditions: vec![],
+            actions: vec![Action::Set {
+                variable: flag.into(),
+                value: Value::Bool(true),
+            }],
+        });
+    }
+    let mut arm = block(
+        "Inspection pendulum",
+        [5., 2., 2.],
+        [0.3, 1., 0.3],
+        [0.65, 0.5, 0.16, 1.],
+    );
+    arm.body = Some(Body {
+        kind: BodyKind::Dynamic,
+        joint: Some(Joint {
+            kind: JointKind::Hinge,
+            anchor: [4.6, 2.6, 2.],
+            axis: [0., 0., 1.],
+            limits: [-60., 60.],
+        }),
+        ..Default::default()
+    });
+    scene.add_object(arm)?;
+    scene.presentation.widgets = vec![
+        button([0.03, 0.05, 0.22, 0.08], "close", "Close gate", UiKey::C),
+        button([0.27, 0.05, 0.22, 0.08], "open", "Raise gate", UiKey::O),
+        button([0.74, 0.05, 0.23, 0.08], "return", "Foundry", UiKey::F),
+    ];
+    for (id, y) in [("close", 3.75), ("open", 6.)] {
+        scene.logic.rules.push(Rule {
+            id: id.into(),
+            event: Event::Ui { button: id.into() },
+            conditions: vec![],
+            actions: vec![Action::Position {
+                object: gate,
+                xyz: [0.25, y, 0.25],
+            }],
+        });
+    }
+    scene.logic.rules.push(ui_scene("return", "foundry"));
+    let mut mesh = Mesh::bake(
+        &scene,
+        Bake {
+            min: [-6., -1., -3.],
+            max: [6., 5., 3.],
+            radius: 0.31,
+            height: 1.1,
+            mask: 1,
+            ..Default::default()
+        },
+    )?;
+    mesh.links.push([[-4.25, 0., 0.25], [-4.25, 3., 0.25]]);
+    scene.navigation = Some(mesh);
+    Ok(scene)
 }

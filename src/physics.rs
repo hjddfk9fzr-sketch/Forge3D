@@ -59,9 +59,38 @@ fn valid_size(size: [f32; 3]) -> bool {
         .all(|value| (0.001..=10_000.).contains(&value))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointKind {
+    Hinge,
+    Slider,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub kind: JointKind,
+    /// World-space anchor and axis at spawn.
+    pub anchor: [f32; 3],
+    pub axis: [f32; 3],
+    /// Degrees for a hinge, scene units for a slider.
+    pub limits: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SweepShape {
+    Sphere(f32),
+    Box([f32; 3]),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Body {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Joint>,
+    pub ccd: bool,
+    pub initial_velocity: [f32; 3],
+    /// Excluded during bake and carved out of routes at its live position.
+    pub nav_blocker: bool,
     pub kind: BodyKind,
     pub collider: ColliderKind,
     /// Full box dimensions, or the sphere's diameter in the X field.
@@ -84,6 +113,10 @@ pub struct Body {
 impl Default for Body {
     fn default() -> Self {
         Self {
+            joint: None,
+            ccd: true,
+            initial_velocity: [0.; 3],
+            nav_blocker: false,
             kind: BodyKind::Static,
             collider: ColliderKind::Box,
             size: [1.; 3],
@@ -119,6 +152,32 @@ impl Body {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.nav_blocker && self.collider != ColliderKind::Box {
+            return Err("Navigation blockers use box colliders.");
+        }
+        if self
+            .initial_velocity
+            .iter()
+            .any(|v| !(-10000. ..=10000.).contains(v))
+        {
+            return Err("Invalid initial velocity.");
+        }
+        if let Some(j) = self.joint {
+            if self.kind != BodyKind::Dynamic
+                || !j
+                    .anchor
+                    .iter()
+                    .chain(&j.axis)
+                    .chain(&j.limits)
+                    .all(|v| v.abs() <= 100000.)
+                || Vec3::from_array(j.axis).length_squared() < 0.00001
+                || j.limits[0] > j.limits[1]
+            {
+                return Err(
+                    "A world joint requires a dynamic body, a finite axis and ordered limits.",
+                );
+            }
+        }
         if !valid_size(self.size) || self.layer >= 32 {
             return Err("Use positive collider dimensions and a collision layer from 0 to 31.");
         }
@@ -209,6 +268,7 @@ pub(crate) struct Physics {
     impulses: ImpulseJointSet,
     multibodies: MultibodyJointSet,
     ccd: CCDSolver,
+    anchor: RigidBodyHandle,
     entries: Vec<Entry>,
     contacts: BTreeSet<(u64, u64, bool)>,
 }
@@ -414,13 +474,16 @@ impl Physics {
         if !scene.objects.iter().any(|object| object.body.is_some()) {
             return Ok(None);
         }
+        let mut bodies = RigidBodySet::new();
+        let anchor = bodies.insert(RigidBodyBuilder::fixed());
         let mut world = Self {
             queries: QueryPipeline::new(),
             pipeline: PhysicsPipeline::new(),
             islands: IslandManager::new(),
             broad: BroadPhaseMultiSap::new(),
             narrow: NarrowPhase::new(),
-            bodies: RigidBodySet::new(),
+            bodies,
+            anchor,
             colliders: ColliderSet::new(),
             impulses: ImpulseJointSet::new(),
             multibodies: MultibodyJointSet::new(),
@@ -452,31 +515,34 @@ impl Physics {
         let filter = QueryFilter::only_fixed()
             .exclude_sensors()
             .predicate(&allowed);
-        let mut heights = Vec::with_capacity(usize::from(width) * usize::from(depth));
+        let mut columns = Vec::with_capacity(usize::from(width) * usize::from(depth));
         for z in 0..depth {
             for x in 0..width {
                 let x = settings.min[0] + settings.cell * (f32::from(x) + 0.5);
                 let z = settings.min[2] + settings.cell * (f32::from(z) + 0.5);
-                let ray = Ray::new(point![x, settings.max[1], z], -Vector::y());
-                let floor = self
-                    .queries
-                    .cast_ray_and_get_normal(
+                let mut floors = Vec::new();
+                // Recast below each surface, so a single compound or triangle mesh can contain multiple storeys.
+                let mut top = settings.max[1];
+                for _ in 0..64 {
+                    let ray = Ray::new(point![x, top, z], -Vector::y());
+                    if top <= settings.min[1] {
+                        break;
+                    }
+                    let Some((_, hit)) = self.queries.cast_ray_and_get_normal(
                         &self.bodies,
                         &self.colliders,
                         &ray,
-                        settings.max[1] - settings.min[1],
-                        true,
+                        top - settings.min[1],
+                        false,
                         filter,
-                    )
-                    .and_then(|(_, hit)| {
-                        if hit.time_of_impact < 0.001
-                            || hit.normal.y < settings.slope_degrees.to_radians().cos()
-                        {
-                            return None;
-                        }
-                        let y = ray.point_at(hit.time_of_impact).y;
+                    ) else {
+                        break;
+                    };
+                    let y = top - hit.time_of_impact;
+                    if hit.normal.y >= settings.slope_degrees.to_radians().cos() {
                         let pose = Isometry::translation(x, y + half + radius + 0.06, z);
-                        self.queries
+                        if self
+                            .queries
                             .intersection_with_shape(
                                 &self.bodies,
                                 &self.colliders,
@@ -485,12 +551,19 @@ impl Physics {
                                 filter,
                             )
                             .is_none()
-                            .then_some(y)
-                    });
-                heights.push(floor);
+                        {
+                            floors.push(y);
+                        }
+                    }
+                    top = y - 0.005;
+                }
+                columns.push(floors);
             }
         }
-        heights
+        let layers = columns.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        (0..layers)
+            .flat_map(|l| columns.iter().map(move |col| col.get(l).copied()))
+            .collect()
     }
 
     pub(crate) fn moving_on_ground(&self, index: usize) -> bool {
@@ -569,7 +642,9 @@ impl Physics {
             }
             let builder = match body.kind {
                 BodyKind::Static => RigidBodyBuilder::fixed(),
-                BodyKind::Dynamic => RigidBodyBuilder::dynamic().ccd_enabled(true),
+                BodyKind::Dynamic => RigidBodyBuilder::dynamic()
+                    .ccd_enabled(body.ccd)
+                    .linvel(body.initial_velocity.into()),
                 BodyKind::Kinematic | BodyKind::Character => {
                     RigidBodyBuilder::kinematic_position_based()
                 }
@@ -583,6 +658,32 @@ impl Physics {
                 builder
             };
             let rigid_body = self.bodies.insert(builder.build());
+            if let Some(j) = body.joint {
+                let axis = UnitVector::new_normalize(j.axis.into());
+                let rot =
+                    Rotation::rotation_between(&Vector::x(), axis.as_ref()).unwrap_or_else(|| {
+                        Rotation::from_axis_angle(&Vector::y_axis(), std::f32::consts::PI)
+                    });
+                let global = Isometry::from_parts(j.anchor.into(), rot);
+                let (locked, free, limits) = match j.kind {
+                    JointKind::Hinge => (
+                        JointAxesMask::LOCKED_REVOLUTE_AXES,
+                        JointAxis::AngX,
+                        j.limits.map(f32::to_radians),
+                    ),
+                    JointKind::Slider => (
+                        JointAxesMask::LOCKED_PRISMATIC_AXES,
+                        JointAxis::LinX,
+                        j.limits,
+                    ),
+                };
+                let constraint = GenericJointBuilder::new(locked)
+                    .local_frame1(global)
+                    .local_frame2(pose.isometry().inverse() * global)
+                    .limits(free, limits);
+                self.impulses
+                    .insert(self.anchor, rigid_body, constraint, true);
+            }
             let (shape, mesh_local) = new_shapes.remove(&object.id).unwrap();
             let collider = self.colliders.insert_with_parent(
                 ColliderBuilder::new(shape)
@@ -659,6 +760,48 @@ impl Physics {
                 point: ray.point_at(hit.time_of_impact).coords.into(),
                 normal: hit.normal.into(),
             }))
+    }
+
+    pub(crate) fn sweep(
+        world: &World,
+        shape: SweepShape,
+        origin: [f32; 3],
+        motion: [f32; 3],
+        ignore: Option<u64>,
+    ) -> Result<Option<RayHit>, String> {
+        let delta = Vec3::from_array(motion);
+        let distance = delta.length();
+        if !distance.is_finite() || distance <= 0. || !origin.iter().all(|v| v.is_finite()) {
+            return Err("Sweep needs a finite start and nonzero motion.".into());
+        }
+        let shape = match shape {
+            SweepShape::Sphere(r) if (0.001..=10000.).contains(&r) => SharedShape::ball(r),
+            SweepShape::Box(s) if valid_size(s) => {
+                SharedShape::cuboid(s[0] / 2., s[1] / 2., s[2] / 2.)
+            }
+            _ => return Err("Invalid sweep shape dimensions.".into()),
+        };
+        let world = world.borrow();
+        let Some(w) = world.as_ref() else {
+            return Ok(None);
+        };
+        let accept = |_, c: &Collider| Some(c.user_data as u64) != ignore;
+        let filter = QueryFilter::default().exclude_sensors().predicate(&accept);
+        let hit = w.queries.cast_shape(
+            &w.bodies,
+            &w.colliders,
+            &Isometry::translation(origin[0], origin[1], origin[2]),
+            &(delta / distance).to_array().into(),
+            shape.as_ref(),
+            rapier3d::parry::query::ShapeCastOptions::with_max_time_of_impact(distance),
+            filter,
+        );
+        Ok(hit.map(|(h, hit)| RayHit {
+            object_id: w.colliders[h].user_data as u64,
+            distance: hit.time_of_impact,
+            point: hit.witness1.coords.into(),
+            normal: (*hit.normal1).into(),
+        }))
     }
 
     pub(crate) fn step(
@@ -995,4 +1138,28 @@ fn draw_primitive_gizmo(
         ),
         _ => {}
     }
+}
+
+/// Ray against the authored colliders without starting scripts or advancing the scene.
+pub fn surface_ray(
+    scene: &Scene,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    ignore: Option<u64>,
+) -> Result<Option<RayHit>, String> {
+    scene.validate_objects()?;
+    let world = World::new(std::cell::RefCell::new(Physics::new(scene)?));
+    Physics::raycast(&world, origin, direction, 100000., ignore)
+}
+
+pub fn surface_sweep(
+    scene: &Scene,
+    shape: SweepShape,
+    origin: [f32; 3],
+    motion: [f32; 3],
+    ignore: Option<u64>,
+) -> Result<Option<RayHit>, String> {
+    scene.validate_objects()?;
+    let world = World::new(std::cell::RefCell::new(Physics::new(scene)?));
+    Physics::sweep(&world, shape, origin, motion, ignore)
 }

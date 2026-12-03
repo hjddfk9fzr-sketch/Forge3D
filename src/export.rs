@@ -96,7 +96,7 @@ fn write_game(
             // Upgrade the pins produced by our older templates in the exported copy only.
             let manifest=code.join("Cargo.toml");
             let mut text=fs::read_to_string(&manifest)?;
-            for generation in ["1.6.0","1.7.0","1.8.0","1.9.0","2.0.0","2.1.0"] {
+            for generation in ["1.6.0","1.7.0","1.8.0","1.9.0","2.0.0","2.1.0","2.2.0"] {
                 let old=format!("forge-api = {{ version = \"={generation}\", path = \"../engine\" }}");
                 let new=format!("forge-api = {{ version = \"={}\", path = \"../engine\" }}",env!("CARGO_PKG_VERSION"));
                 text=text.lines().map(|line| if line.trim()==old {new.as_str()}else{line}).collect::<Vec<_>>().join("\n")+"\n";

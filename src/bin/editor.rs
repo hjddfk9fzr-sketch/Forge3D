@@ -1,3 +1,5 @@
+#[path = "support/level_editor.rs"]
+mod level_editor;
 #[path = "support/author_preview.rs"]
 mod author_preview;
 #[path = "support/canvas_editor.rs"]
@@ -586,6 +588,7 @@ struct Editor {
     show_colliders: bool,
     game_keyboard: bool,
     grid: bool,
+    level_tools: level_editor::Tools,
     nav_settings: forge3d::navigation::Bake,
     nav_visible: bool,
     profiler: gameplay3d_editor::Profile,
@@ -663,6 +666,7 @@ impl Editor {
             show_colliders: true,
             game_keyboard: false,
             grid: true,
+            level_tools:Default::default(),
             nav_settings: Default::default(),
             nav_visible: false,
             profiler: Default::default(),
@@ -1110,7 +1114,12 @@ impl Editor {
                         gizmo.as_ref().is_some_and(|gizmo| gizmo.contains(pointer))
                     });
                     if !over_gizmo || response.dragged() {
-                        self.viewport_input(ui, &response);
+                        if let Some(pointer)=self.level_tools.input(ui,&response){
+                            let (origin,dir)=viewport_ray(&self.view,self.viewport,pointer);
+                            if let Err(e)=self.level_tools.stroke(&mut self.scene,self.selected,origin,dir){self.status=e;}
+                            return;
+                        }
+                        if !(response.clicked_by(egui::PointerButton::Primary) && self.level_tools.active()){self.viewport_input(ui, &response);}
                         self.navigate_viewport(ui.ctx(), &response);
                         response.context_menu(|ui| {
                             if self.selected.is_some() {
@@ -1932,6 +1941,7 @@ impl Editor {
                     }
                     return;
                 }
+                self.level_tools.panel(ui,&mut self.scene,&self.view,&mut self.selected,&mut self.status);
                 let Some(index) = self.selected else {
                     self.dirty |= ui.text_edit_singleline(&mut self.scene.title).changed();
                     section(ui, "Game camera");
@@ -3016,6 +3026,7 @@ impl Editor {
     }
 
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) {
+        self.level_tools=Default::default();
         self.nav_settings = scene
             .navigation
             .as_ref()
@@ -4133,7 +4144,7 @@ fn bounds(scene: &Scene, shape: Shape) -> (Vec3, Vec3) {
     }
 }
 
-fn pick(scene: &Scene, view: &View, rect: egui::Rect, pointer: egui::Pos2) -> Option<usize> {
+fn viewport_ray(view:&View,rect:egui::Rect,pointer:egui::Pos2)->(Vec3,Vec3){
     let mut camera = view.camera();
     camera.aspect = Some(rect.width() / rect.height());
     let projection = camera.matrix().inverse();
@@ -4143,6 +4154,10 @@ fn pick(scene: &Scene, view: &View, rect: egui::Rect, pointer: egui::Pos2) -> Op
         1.,
     );
     let ray = (projection.project_point3(ndc) - camera.position).normalize_or_zero();
+    (camera.position,ray)
+}
+fn pick(scene: &Scene, view: &View, rect: egui::Rect, pointer: egui::Pos2) -> Option<usize> {
+    let (eye,ray)=viewport_ray(view,rect,pointer);
     scene
         .world_transforms()
         .into_iter()
@@ -4154,7 +4169,7 @@ fn pick(scene: &Scene, view: &View, rect: egui::Rect, pointer: egui::Pos2) -> Op
             }
             let inverse = matrix.inverse();
             let (min, max) = bounds(scene, object.shape);
-            let origin = inverse.transform_point3(camera.position);
+            let origin = inverse.transform_point3(eye);
             let direction = inverse.transform_vector3(ray);
             let (mut near, mut far) = (0_f32, f32::INFINITY);
             for axis in 0..3 {

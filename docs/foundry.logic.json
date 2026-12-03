@@ -1,0 +1,12 @@
+[
+  {"op":"expect_scene","id":"foundry"},
+  {"op":"button","id":"annex"},
+  {"op":"expect_scene","id":"annex"},
+  {"op":"tick","frames":54},
+  {"op":"button","id":"close"},
+  {"op":"tick","frames":900},
+  {"op":"expect_variable","name":"upper-arrival","value":{"type":"bool","value":true}},
+  {"op":"expect_variable","name":"lower-arrival","value":{"type":"bool","value":true}},
+  {"op":"button","id":"return"},
+  {"op":"expect_scene","id":"foundry"}
+]

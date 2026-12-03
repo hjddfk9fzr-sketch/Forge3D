@@ -43,6 +43,43 @@ pub(super) fn groups(ui: &mut Ui, body: &mut Body) {
             .prefix("Layer "),
     );
     mask(ui, &mut body.mask);
+    if body.collider == ColliderKind::Box {
+        ui.checkbox(&mut body.nav_blocker, "Live navigation blocker (root box)");
+    } else {
+        body.nav_blocker = false;
+    }
+    if body.kind == forge3d::physics::BodyKind::Dynamic {
+        use forge3d::physics::{Joint, JointKind};
+        ui.checkbox(&mut body.ccd, "Continuous collision detection");
+        vector(ui, "Initial velocity", &mut body.initial_velocity, 0.1);
+        let mut enabled = body.joint.is_some();
+        if ui.checkbox(&mut enabled, "World joint").changed() {
+            body.joint = enabled.then_some(Joint {
+                kind: JointKind::Hinge,
+                anchor: [0.; 3],
+                axis: [0., 0., 1.],
+                limits: [-45., 45.],
+            });
+        }
+        if let Some(j) = &mut body.joint {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut j.kind, JointKind::Hinge, "Hinge");
+                ui.selectable_value(&mut j.kind, JointKind::Slider, "Slider");
+            });
+            vector(ui, "World anchor", &mut j.anchor, 0.1);
+            vector(ui, "Axis", &mut j.axis, 0.1);
+            ui.label(if j.kind == JointKind::Hinge {
+                "Limits (degrees)"
+            } else {
+                "Limits (units)"
+            });
+            for v in &mut j.limits {
+                ui.add(egui::DragValue::new(v).speed(0.1));
+            }
+        }
+    } else {
+        body.joint = None;
+    }
 }
 
 pub(super) fn compound(ui: &mut Ui, body: &mut Body) {
@@ -109,7 +146,11 @@ pub(super) fn nav_mesh(
         ui.checkbox(visible, "Show mesh in scene");
         if ui.button("Bake navigation mesh").clicked() {
             match Mesh::bake(scene, *settings) {
-                Ok(mesh) => {
+                Ok(mut mesh) => {
+                    if let Some(old) = &scene.navigation {
+                        mesh.links.clone_from(&old.links);
+                    }
+
                     *status = format!(
                         "Navigation mesh baked with {} walkable cells.",
                         mesh.walkable_cells()
@@ -120,7 +161,24 @@ pub(super) fn nav_mesh(
                 Err(error) => *status = error,
             }
         }
-        if let Some(mesh) = &scene.navigation {
+        if let Some(mesh) = &mut scene.navigation {
+            let mut remove = None;
+            for (i, pair) in mesh.links.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    vector(ui, "Pad A", &mut pair[0], 0.1);
+                    vector(ui, "Pad B", &mut pair[1], 0.1);
+                    if ui.small_button("Remove transfer").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                mesh.links.remove(i);
+            }
+            if mesh.links.len() < 128 && ui.button("Add two-way transfer").clicked() {
+                mesh.links.push([[0.; 3], [0., 3., 0.]]);
+            }
+
             ui.label(format!("{} walkable cells", mesh.walkable_cells()));
             if ui.small_button("Remove navigation mesh").clicked() {
                 scene.navigation = None;

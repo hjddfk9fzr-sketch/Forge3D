@@ -825,6 +825,7 @@ fn on_event(object, event) {
     }
 
     pub fn validate_objects(&self) -> Result<(), String> {
+        if self.objects.iter().any(|o|o.parent.is_some() && o.body.as_ref().is_some_and(|b|b.nav_blocker)){return Err("Use a root object for a navigation blocker.".into());}
         self.application.validate()?;
         if let Some(canvas) = &self.canvas2d {
             canvas.validate(self)?;
@@ -1704,6 +1705,10 @@ impl Playback {
         Ok(())
     }
 
+    pub fn sweep(&self,shape:crate::physics::SweepShape,origin:[f32;3],motion:[f32;3],ignore:Option<u64>)->Result<Option<crate::physics::RayHit>,String>{
+        Physics::sweep(&self.physics,shape,origin,motion,ignore)
+    }
+
     pub fn raycast(
         &self,
         origin: [f32; 3],
@@ -1783,7 +1788,7 @@ impl Playback {
         }
         self.scripts
             .step(&mut self.scene, &input, dt, &mut self.script_errors);
-        self.steering.update(&self.scene, dt);
+        self.steering.update(&mut self.scene, dt);
         let physics_started = std::time::Instant::now();
         let events = if self.scene.canvas2d.is_some() {
             Some(self.physics2d.step(&mut self.scene, actions, dt))

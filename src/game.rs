@@ -258,6 +258,10 @@ impl GamePlayback {
         self.play.scene()
     }
 
+    pub fn sweep(&self,shape:crate::physics::SweepShape,origin:[f32;3],motion:[f32;3],ignore:Option<u64>)->Result<Option<crate::physics::RayHit>,String>{
+        self.play.sweep(shape,origin,motion,ignore)
+    }
+
     pub fn raycast(
         &self,
         origin: [f32; 3],
