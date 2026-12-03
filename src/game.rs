@@ -367,24 +367,34 @@ impl GamePlayback {
             self.play.tick_input(movement, controls, dt);
             self.profile = self.play.profile;
         }
+        let in_sequence = simulate && self.play.sequence_frame;
+        let simulate = simulate && !in_sequence;
         let author = std::time::Instant::now();
         if self.scene().logic.rules.is_empty() {
             return self.finish_frame(dt, simulate, author);
         }
         let mut logic = self.logic.clone();
-        let rules = logic.candidates(
-            self.play.scene(),
-            crate::visual_logic::Frame {
-                input: controls,
-                collisions: &self.play.events()[first_collision..],
-                animation: if simulate {
-                    self.play.animation_events()
-                } else {
-                    &[]
+        let rules = if in_sequence {
+            logic.buttons.clear();
+            self.play.animation_events().iter().flat_map(|event|
+                self.scene().logic.rules.iter().enumerate().filter_map(move |(i,r)|
+                    matches!(&r.event,crate::visual_logic::Event::Animation{object,marker} if *object==event.object_id && marker==&event.name).then_some(i))
+            ).collect()
+        } else {
+            logic.candidates(
+                self.play.scene(),
+                crate::visual_logic::Frame {
+                    input: controls,
+                    collisions: &self.play.events()[first_collision..],
+                    animation: if simulate {
+                        self.play.animation_events()
+                    } else {
+                        &[]
+                    },
+                    dt: if simulate { dt } else { 0. },
                 },
-                dt: if simulate { dt } else { 0. },
-            },
-        );
+            )
+        };
         let mut frame = DebugFrame {
             rules: rules.into(),
             simulate,

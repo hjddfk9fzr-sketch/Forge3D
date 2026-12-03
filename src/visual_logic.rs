@@ -186,6 +186,7 @@ impl Graph {
                     }) && other.is_none_or(|id| object(id).is_some())
                 }
                 Event::Animation { object: id, marker } => object(*id).is_some_and(|o| {
+                    if scene.timeline.as_ref().is_some_and(|t|t.cues.iter().any(|(_,c)|matches!(c,crate::cinematic::Cue::Event{object,name} if object==id && name==marker))){return true}
                     if marker.is_empty() {
                         return false;
                     }

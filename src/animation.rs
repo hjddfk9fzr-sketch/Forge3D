@@ -173,7 +173,7 @@ impl Rig {
             })
     }
 
-    fn sample(&self, player: Option<&Player>) -> Vec<Node> {
+    pub(crate) fn sample(&self, player: Option<&Player>) -> Vec<Node> {
         let mut nodes = self.nodes.clone();
         if let Some((player, clip)) = player.and_then(|player| {
             self.clips
@@ -198,7 +198,7 @@ impl Rig {
         self.compose(&self.sample(player))
     }
 
-    fn compose(&self, nodes: &[Node]) -> Pose {
+    pub(crate) fn compose(&self, nodes: &[Node]) -> Pose {
         let mut global = vec![Mat4::IDENTITY; nodes.len()];
         for index in self.order() {
             let node = &nodes[index];
@@ -295,7 +295,7 @@ impl BlendState {
         }
     }
 
-    fn sample(&self, rig: &Rig) -> Vec<Node> {
+    pub(crate) fn sample(&self, rig: &Rig) -> Vec<Node> {
         let mut target = rig.sample(self.target.as_ref());
         if let Some(fade) = &self.transition {
             let sampled;
@@ -437,7 +437,7 @@ impl Transform {
 }
 
 impl Track {
-    fn sample(&self, time: f32) -> Vec4 {
+    pub(crate) fn sample(&self, time: f32) -> Vec4 {
         let high = self.times.partition_point(|&start| start <= time);
         let index = high.saturating_sub(1);
         let value = |index| Vec4::from_array(self.values[index]);

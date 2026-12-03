@@ -377,6 +377,9 @@ fn templates_ui(ui: &mut egui::Ui) -> Option<Choice> {
             Action::VaultDemo,
         ),
         (
+            "Ridge Signal", "Animate a surveyor and edit the camera sequence.", Action::RidgeDemo,
+        ),
+        (
             "Signal Foundry",
             "3D course with mesh collisions, a navigation agent and animation states.",
             Action::FoundryDemo,

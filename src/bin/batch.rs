@@ -92,6 +92,18 @@ fn run() -> Result<(), String> {
         }
         (Some("transit-demo"), [_, path]) => Project::transit()?.save(Path::new(path), false),
         (Some("vault-demo"), [_, path]) => Project::relay_vault()?.save(Path::new(path), false),
+        (Some("transfer-clip"), [_,file,source,target,clip,out])=>{
+            let mut project=Project::load(Path::new(file))?;
+            let id=|s:&OsStr|s.to_str().and_then(|v|v.parse::<u64>().ok()).ok_or("Expected a numeric shared model ID");
+            let from=project.models().get(&id(source)?).and_then(|m|m.rig.as_deref()).ok_or("Missing source rig")?;
+            let to=id(target)?;
+            let mut model=project.models().get(&to).ok_or("Missing destination model")?.clone();
+            let rig=Arc::make_mut(model.rig.as_mut().ok_or("Missing destination rig")?);
+            forge3d::motion::transfer(from,rig,clip.to_str().ok_or("Invalid clip name")?)?;
+            project.reimport_model(to,model)?;
+            project.save(Path::new(out),false)
+        }
+        (Some("ridge-demo"), [_, path]) => Project::ridge_signal()?.save(Path::new(path), false),
         (Some("foundry-demo"), [_, path]) => {
             Project::signal_foundry()?.save(Path::new(path), false)
         }
@@ -262,7 +274,8 @@ fn run() -> Result<(), String> {
   prefab-create PROJECT PREFAB SCENE_ID OBJECT_ID | prefab-insert PROJECT PREFAB SCENE_ID
   export SCENE_OR_PROJECT DIRECTORY | build SCENE_OR_PROJECT DIRECTORY PROFILE [TARGET]
   retry BUILD_DIRECTORY NEW_DIRECTORY
-  cloud-relay PROJECT | platformer-demo PROJECT | foundry-demo PROJECT | vault-demo PROJECT | demo-2d SCENE
+  transfer-clip PROJECT SOURCE_MODEL_ID TARGET_MODEL_ID CLIP OUTPUT_PROJECT
+  cloud-relay PROJECT | platformer-demo PROJECT | foundry-demo PROJECT | ridge-demo PROJECT | vault-demo PROJECT | demo-2d SCENE
   rust-init PROJECT | rust-check PROJECT [--offline]
   package-editor TARGET EXECUTABLE OUTPUT"
             .into()),

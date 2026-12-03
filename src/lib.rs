@@ -25,6 +25,8 @@ pub mod workspace;
 pub mod component;
 
 pub mod animation_graph;
+pub mod cinematic;
+pub mod motion;
 pub mod navigation;
 
 pub mod visual_logic;

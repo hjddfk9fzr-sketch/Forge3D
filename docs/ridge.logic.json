@@ -1,0 +1,7 @@
+[
+  {"op":"expect_scene","id":"ridge"},
+  {"op":"tick","frames":182},
+  {"op":"expect_variable","name":"acquired", "value":{"type":"bool","value":false}},
+  {"op":"tick","frames":1,"action":"interact"},
+  {"op":"expect_variable","name":"acquired", "value":{"type":"bool","value":true}}
+]

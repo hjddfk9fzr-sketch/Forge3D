@@ -5,6 +5,7 @@ mod relay_vault;
 mod transit;
 mod resources;
 mod signal_foundry;
+mod ridge;
 use crate::gameplay::slot;
 use crate::{
     game::{valid_id, Game},

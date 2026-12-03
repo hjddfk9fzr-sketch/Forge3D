@@ -23,6 +23,8 @@ pub struct Scene {
     pub title: String,
     pub camera: View,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<crate::cinematic::Timeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas2d: Option<crate::canvas2d::Canvas>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation: Option<crate::navigation::Mesh>,
@@ -52,6 +54,7 @@ impl PartialEq for Scene {
             && self.application == other.application
             && self.title == other.title
             && self.camera == other.camera
+            && self.timeline == other.timeline
             && self.canvas2d == other.canvas2d
             && self.navigation == other.navigation
             && self.objects == other.objects
@@ -115,6 +118,8 @@ pub struct Object {
     pub components: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<Player>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixer: Option<crate::motion::Mixer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation_graph: Option<crate::animation_graph::Graph>,
     #[doc(hidden)]
@@ -195,6 +200,7 @@ impl Object {
             prefab: None,
             animation: None,
             animation_graph: None,
+            mixer: None,
             graph_state: None,
             nav_agent: None,
             animation_blend: 0.,
@@ -225,6 +231,13 @@ impl Object {
     }
 
     pub(crate) fn animation_pose(&self, rig: &Rig) -> animation::Pose {
+        if let Some(m) = &self.mixer {
+            return m.pose(
+                rig,
+                self.animation.as_ref(),
+                self.animation_blend_state.as_ref(),
+            );
+        }
         self.animation_blend_state.as_ref().map_or_else(
             || rig.pose(self.animation.as_ref()),
             |blend| blend.pose(rig),
@@ -366,6 +379,7 @@ impl Scene {
             application: Application::default(),
             title: "Untitled Scene".into(),
             camera: View::default(),
+            timeline: None,
             canvas2d: None,
             navigation: None,
             objects: Vec::new(),
@@ -722,6 +736,11 @@ fn on_event(object, event) {
             }
         }
         self.objects.retain(|object| !removed.contains(&object.id));
+        if let Some(t) = &mut self.timeline {
+            t.curves
+                .retain(|c| !c.object.is_some_and(|id| removed.contains(&id)));
+            t.cues.retain(|(_,c)|!matches!(c,crate::cinematic::Cue::Event{object,..} if removed.contains(object)));
+        }
         if self
             .camera_controller
             .is_some_and(|id| removed.contains(&id))
@@ -845,6 +864,9 @@ fn on_event(object, event) {
         {
             return Err("Camera settings must use finite numbers.".into());
         }
+        if let Some(t) = &self.timeline {
+            t.validate(self)?
+        }
         self.bindings.validate()?;
         lighting::validate_color_shader(&self.lighting.color_shader)?;
         if !self.lighting.validate() {
@@ -886,6 +908,14 @@ fn on_event(object, event) {
                 Shape::Model(index) => self.models.get(index),
                 _ => None,
             };
+            if let Some(m) = &object.mixer {
+                if !model
+                    .and_then(|m| m.rig.as_deref())
+                    .is_some_and(|r| m.valid(r))
+                {
+                    return Err(format!("Invalid skeletal mixer on {}", object.name));
+                }
+            }
             if object
                 .animation_graph
                 .as_ref()
@@ -1614,6 +1644,10 @@ pub struct Playback {
     physics2d: crate::canvas2d::physics::World,
     steering: crate::navigation::Steering,
     pub(crate) profile: crate::performance::Timing,
+    sequence_time: f64,
+    sequence_done: bool,
+    sequence_started: bool,
+    pub(crate) sequence_frame: bool,
     accumulated: f64,
     pending_controls: InputControls,
     pub(crate) actions: GameActions,
@@ -1657,6 +1691,10 @@ impl Playback {
             physics2d: Default::default(),
             steering: Default::default(),
             profile: Default::default(),
+            sequence_time: 0.,
+            sequence_done: false,
+            sequence_started: false,
+            sequence_frame: false,
             accumulated: 0.,
             pending_controls: InputControls::default(),
             actions: GameActions::default(),
@@ -1729,6 +1767,7 @@ impl Playback {
         } else {
             0.
         };
+        self.sequence_frame = false;
         self.animation_events.clear();
         self.profile = Default::default();
         let movement = (movement + self.scene.bindings.move_axis(controls)).clamp_length_max(1.);
@@ -1749,8 +1788,75 @@ impl Playback {
         }
     }
 
+    fn sequence_step(&mut self, dt: f32) -> bool {
+        if self.sequence_done || self.scene.timeline.is_none() {
+            return false;
+        }
+        let t = self.scene.timeline.take().unwrap();
+        let before = self.sequence_time;
+        self.sequence_time += f64::from(dt);
+        if before + 1e-7 < f64::from(t.delay) {
+            self.scene.timeline = Some(t);
+            return false;
+        }
+        let frame = |time: f64| ((time - f64::from(t.delay)) * f64::from(t.fps)).max(0.) as f32;
+        let start = if self.sequence_started {
+            frame(before)
+        } else {
+            -1.
+        };
+        self.sequence_frame = true;
+        self.sequence_started = true;
+        let skip = self
+            .scene
+            .bindings
+            .pressed(Action::Interact, &self.pending_controls);
+        self.pending_controls.clear_edges();
+        let end = if skip {
+            t.frames as f32
+        } else {
+            frame(self.sequence_time).min(t.frames as f32)
+        };
+        let mut cues: Vec<_> = t
+            .cues
+            .iter()
+            .filter(|(f, _)| (*f as f32) > start && (*f as f32) <= end)
+            .collect();
+        cues.sort_by_key(|(f, _)| *f);
+        for (f, c) in cues {
+            t.apply(&mut self.scene, *f as f32);
+            match c {
+                crate::cinematic::Cue::Sound(s) if !skip => {
+                    self.scripts.extend_effects(vec![Effect::Sound(s.clone())])
+                }
+                crate::cinematic::Cue::Event { object, name } => {
+                    let event = animation::Event {
+                        object_id: *object,
+                        clip: "timeline".into(),
+                        name: name.clone(),
+                        time: *f as f32 / t.fps as f32,
+                    };
+                    self.scripts.animation_events(
+                        &mut self.scene,
+                        std::slice::from_ref(&event),
+                        &mut self.script_errors,
+                    );
+                    self.animation_events.push(event);
+                }
+                _ => {}
+            }
+        }
+        t.apply(&mut self.scene, end);
+        self.sequence_done = end >= t.frames as f32;
+        self.scene.timeline = Some(t);
+        true
+    }
+
     fn run_step(&mut self, movement: Vec2, dt: f32) {
         let started = std::time::Instant::now();
+        if self.sequence_step(dt) {
+            return;
+        }
         let mut previous = Vec::new();
         for (index, object) in self.scene.objects.iter_mut().enumerate() {
             if object.animation_graph.is_some() {
@@ -1845,6 +1951,23 @@ impl Playback {
                         .is_some_and(|world| world.moving_on_ground(index));
                 if let Some(blend) = &mut object.animation_blend_state {
                     blend.select(rig, object.animation.as_ref(), object.animation_blend);
+                }
+                if motion {
+                    if let (Some(root), Some(player)) = (
+                        object.mixer.as_ref().and_then(|m| m.root),
+                        object.animation.as_ref(),
+                    ) {
+                        if let Some(clip) = model.animation_clip(&player.clip) {
+                            let delta =
+                                object
+                                    .matrix()
+                                    .transform_vector3(crate::motion::displacement(
+                                        clip, root, player, dt,
+                                    ));
+                            object.position =
+                                (Vec3::from_array(object.position) + delta).to_array();
+                        }
+                    }
                 }
                 if let Some(player) = object.animation.as_mut().filter(|_| motion) {
                     if let Some(clip) = model.animation_clip(&player.clip) {

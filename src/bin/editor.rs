@@ -1,5 +1,7 @@
 #[path = "support/level_editor.rs"]
 mod level_editor;
+#[path = "support/timeline_editor.rs"]
+mod timeline_editor;
 #[path = "support/author_preview.rs"]
 mod author_preview;
 #[path = "support/canvas_editor.rs"]
@@ -164,6 +166,7 @@ enum Action {
     New2d,
     PlatformerDemo,
     FoundryDemo,
+    RidgeDemo,
     VaultDemo,
     PrefabDemo,
     TransitDemo,
@@ -202,6 +205,7 @@ impl Action {
             Self::CloudRelay => "Open Cloud Relay",
             Self::New2d => "New 2D scene",
             Self::PlatformerDemo => "Open Afterlight",
+            Self::RidgeDemo => "Open Ridge Signal",
             Self::FoundryDemo => "Open Signal Foundry",
             Self::TransitDemo => "Open Transit",
             Self::PrefabDemo => "Open Prefab Workshop",
@@ -245,6 +249,7 @@ impl Action {
             Self::CloudRelay => "Open the floating-island relay game",
             Self::New2d => "Create an orthographic scene with a tile layer",
             Self::PlatformerDemo => "Open the two-level 2D platformer project",
+            Self::RidgeDemo => "Play the ridge camera sequence",
             Self::FoundryDemo => "Open the 3D navigation and physics project",
             Self::TransitDemo => "Debug a round trip through a shared loading scene",
             Self::PrefabDemo => "Explore a base prefab and its variant in two scenes",
@@ -589,6 +594,7 @@ struct Editor {
     game_keyboard: bool,
     grid: bool,
     level_tools: level_editor::Tools,
+    timeline_editor: timeline_editor::Editor,
     nav_settings: forge3d::navigation::Bake,
     nav_visible: bool,
     profiler: gameplay3d_editor::Profile,
@@ -667,6 +673,7 @@ impl Editor {
             game_keyboard: false,
             grid: true,
             level_tools:Default::default(),
+            timeline_editor: Default::default(),
             nav_settings: Default::default(),
             nav_visible: false,
             profiler: Default::default(),
@@ -1944,6 +1951,7 @@ impl Editor {
                 self.level_tools.panel(ui,&mut self.scene,&self.view,&mut self.selected,&mut self.status);
                 let Some(index) = self.selected else {
                     self.dirty |= ui.text_edit_singleline(&mut self.scene.title).changed();
+                    self.dirty |= self.timeline_editor.panel(ui, &mut self.scene, &self.view);
                     section(ui, "Game camera");
                     self.dirty |= vector(ui, "Target", &mut self.scene.camera.target, 0.05);
                     self.dirty |= number(ui, "Yaw", &mut self.scene.camera.yaw, -360. ..=360.);
@@ -2135,6 +2143,7 @@ impl Editor {
                 physics_inspector(ui, object, model.is_some_and(|model| model.rig.is_none()));
                 gameplay3d_editor::agent(ui, object);
                 gameplay3d_editor::animation_graph(ui, object, model);
+                self.dirty |= timeline_editor::mixer(ui, object, model);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Duplicate").clicked() {
@@ -2570,6 +2579,7 @@ impl Editor {
         let show_colliders = self.preview.is_none() && self.show_colliders;
         let show_nav = self.preview.is_none() && self.nav_visible;
         let mut timing = forge3d::performance::Timing::default();
+        let mut scrubbed;
         let (scene, view, grid) = if let (Some(preview), Some(overlay)) =
             (self.preview.as_mut(), self.overlay.as_mut())
         {
@@ -2612,7 +2622,18 @@ impl Editor {
             let scene = preview.scene();
             (scene, scene.camera.clone(), false)
         } else {
-            (&self.scene, self.view.clone(), self.grid)
+            if let Some(t) = self
+                .scene
+                .timeline
+                .as_ref()
+                .filter(|_| self.timeline_editor.preview)
+            {
+                scrubbed = self.scene.clone();
+                t.apply(&mut scrubbed, self.timeline_editor.frame as f32);
+                (&scrubbed, scrubbed.camera.clone(), self.grid)
+            } else {
+                (&self.scene, self.view.clone(), self.grid)
+            }
         };
         let mut camera = view.camera();
         let px = self.pixels_per_point;
@@ -3026,7 +3047,8 @@ impl Editor {
     }
 
     fn replace_scene(&mut self, scene: Scene, path: Option<PathBuf>) {
-        self.level_tools=Default::default();
+        self.timeline_editor = Default::default();
+        self.level_tools = Default::default();
         self.nav_settings = scene
             .navigation
             .as_ref()
@@ -3098,6 +3120,7 @@ impl Editor {
             | Action::New2d
             | Action::TransitDemo | Action::PrefabDemo
             | Action::VaultDemo
+            | Action::RidgeDemo
             | Action::FoundryDemo
             | Action::PlatformerDemo
             | Action::CloudRelay
@@ -3188,7 +3211,7 @@ impl Editor {
                         | Action::RenderingDemo
                         | Action::Application
                         | Action::ProjectDemo
-                        | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                        | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::RidgeDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                         | Action::Presentation
                         | Action::ColorShader
                         | Action::Dependencies
@@ -3347,7 +3370,7 @@ impl Editor {
                             | Action::RenderingDemo
                             | Action::Open
                             | Action::ProjectDemo
-                            | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
+                            | Action::New2d | Action::TransitDemo | Action::PrefabDemo | Action::VaultDemo | Action::RidgeDemo | Action::FoundryDemo | Action::PlatformerDemo | Action::CloudRelay | Action::CampaignDemo
                     );
                 if discarding {
                     ui.colored_label(Color32::YELLOW, "This will discard unsaved changes.");
@@ -3395,6 +3418,7 @@ impl Editor {
                 | Action::New2d
                 | Action::TransitDemo | Action::PrefabDemo
                 | Action::VaultDemo
+                | Action::RidgeDemo
                 | Action::FoundryDemo
                 | Action::PlatformerDemo
                 | Action::CloudRelay
@@ -3585,6 +3609,10 @@ impl Editor {
                 self.open_project(Project::relay_vault()?, None)?;
                 self.logic_open = true;
                 Ok("Relay Vault opened".into())
+            }
+            Action::RidgeDemo => {
+                self.open_project(Project::ridge_signal()?, None)?;
+                Ok("Ridge Signal opened".into())
             }
             Action::FoundryDemo => {
                 self.open_project(Project::signal_foundry()?, None)?;
